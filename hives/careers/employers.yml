@@ -180,3 +180,12 @@ employers:
   - name: Hugging Face
     source: greenhouse
     board: huggingface
+  - name: Harvard University
+    source: workday
+    board: harvard:wd1:HarvardCareers
+  - name: Mayo Clinic
+    source: workday
+    board: mayoclinic:wd5:MayoClinicCareers
+  - name: NVIDIA
+    source: workday
+    board: nvidia:wd5:NVIDIAExternalCareerSite

@@ -2,7 +2,7 @@
 import json
 import hashlib
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 
 from core import db
 from hives.careers.feeds import employers
@@ -179,3 +179,64 @@ async def get_board(job):
         row=await conn.fetchrow('SELECT * FROM career_boards WHERE key=$1',f"{job.get('source')}:{job.get('board')}")
         return dict(row) if row else None
     finally:await conn.close()
+
+
+async def source_health(configured_employers=None):
+    """Return per-source sync status, open job counts, and error state."""
+    from hives.careers.feeds import employers as load_employers
+    configured = configured_employers if configured_employers is not None else load_employers()
+    conn = await db.connect()
+    try:
+        rows = await conn.fetch("""
+            SELECT b.key, b.company, b.checked_at, b.attempted_at, b.error,
+                   COALESCE(j.open_count, 0) AS open_count
+            FROM career_boards b
+            LEFT JOIN (
+                SELECT board_key, COUNT(*) AS open_count
+                FROM career_jobs
+                WHERE open
+                GROUP BY board_key
+            ) j ON j.board_key = b.key
+        """)
+    finally:
+        await conn.close()
+
+    by_key = {r["key"]: dict(r) for r in rows}
+    now = datetime.now(timezone.utc)
+    sources = []
+    counts = {"healthy": 0, "failing": 0, "stale": 0, "uninitialized": 0}
+    for emp in configured:
+        key = f"{emp['source']}:{emp['board']}"
+        rec = by_key.get(key)
+        if not rec:
+            status = "uninitialized"
+            checked_at = None
+            attempted_at = None
+            error = None
+            open_count = 0
+        else:
+            checked_at = rec["checked_at"].isoformat() if rec["checked_at"] else None
+            attempted_at = rec["attempted_at"].isoformat() if rec["attempted_at"] else None
+            error = rec["error"]
+            open_count = int(rec["open_count"] or 0)
+            if error:
+                status = "failing"
+            elif rec["checked_at"] and (now - rec["checked_at"]).total_seconds() > 86400:
+                status = "stale"
+            elif rec["checked_at"]:
+                status = "healthy"
+            else:
+                status = "uninitialized"
+        counts[status] += 1
+        sources.append({
+            "key": key,
+            "company": emp["name"],
+            "source": emp["source"],
+            "board": emp["board"],
+            "status": status,
+            "open_count": open_count,
+            "checked_at": checked_at,
+            "attempted_at": attempted_at,
+            "error": error,
+        })
+    return {"summary": counts, "total": len(sources), "sources": sources}

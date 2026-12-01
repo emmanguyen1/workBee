@@ -55,6 +55,20 @@ def employers():
     return yaml.safe_load(path.read_text())["employers"]
 
 
+def parse_workday_board(board: str) -> tuple[str, str, str]:
+    parts = (board or "").split(":")
+    if len(parts) != 3:
+        raise ValueError("Workday board must be formatted as tenant:cluster:site")
+    tenant, cluster, site = parts
+    if not re.fullmatch(r"[A-Za-z0-9-]+", tenant):
+        raise ValueError("Invalid Workday tenant")
+    if not re.fullmatch(r"wd\d+", cluster):
+        raise ValueError("Invalid Workday cluster")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", site):
+        raise ValueError("Invalid Workday site")
+    return tenant, cluster, site
+
+
 def normalize(employer, raw):
     source = employer["source"]
     countries = []
@@ -80,6 +94,20 @@ def normalize(employer, raw):
         workplace = raw.get("workplaceType", "unspecified")
         locations = categories.get("allLocations") or [location]
         department = categories.get("department") or categories.get("team", "")
+    elif source == "workday":
+        tenant, cluster, site = parse_workday_board(employer["board"])
+        bullets = [str(b) for b in (raw.get("bulletFields") or []) if b]
+        description = plain(raw.get("jobDescription", "")) or " | ".join(bullets)
+        location = raw.get("locationsText") or ""
+        ext_path = raw.get("externalPath") or ""
+        if ext_path and not ext_path.startswith("/"):
+            ext_path = "/" + ext_path
+        url = f"https://{tenant}.{cluster}.myworkdayjobs.com/en-US/{site}{ext_path}"
+        published = raw.get("postedOn")
+        employment = ""
+        workplace = "unspecified"
+        locations = [location] if location else []
+        department = ""
     else:
         description = raw.get("descriptionPlain") or plain(raw.get("descriptionHtml", ""))
         location = raw.get("location", "")
@@ -92,6 +120,8 @@ def normalize(employer, raw):
         addresses = [raw.get("address") or {}, *((r.get("address") or {}) for r in raw.get("secondaryLocations", []))]
         countries = list(dict.fromkeys(a.get("postalAddress", {}).get("addressCountry") for a in addresses if a.get("postalAddress", {}).get("addressCountry")))
     title = raw["title"] if source != "lever" else raw["text"]
+    raw_id = raw.get("id") or raw.get("reqId") or raw.get("externalPath") or title
+    raw_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(raw_id)).strip("-") or "job"
     locations = list(dict.fromkeys(v for v in locations if isinstance(v, str) and v))
     workplace = str(workplace or "unspecified").lower().replace("-", "")
     workplace = {"onsite": "onsite", "remote": "remote", "hybrid": "hybrid"}.get(workplace, "unspecified")
@@ -101,7 +131,7 @@ def normalize(employer, raw):
         elif re.search(r"\bremote\b", location, re.I):
             workplace = "remote"
     return {
-        "id": f"{source}:{employer['board']}:{raw['id']}",
+        "id": f"{source}:{employer['board']}:{raw_id}",
         "source": source, "board": employer["board"], "company": employer["name"],
         "title": title, "location": location, "workplace": workplace,
         "locations": locations, "department": department,
@@ -121,6 +151,36 @@ def normalize(employer, raw):
 
 async def fetch_board(client: httpx.AsyncClient, employer, cancel_event=None):
     source, board = employer["source"], employer["board"]
+    if source == "workday":
+        tenant, cluster, site = parse_workday_board(board)
+        endpoint = f"https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+        rows = []
+        limit = 20
+        for page in range(10):
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError()
+            response = await client.post(
+                endpoint,
+                json={"appliedFacets": {}, "limit": limit, "offset": page * limit, "searchText": ""},
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            batch = payload.get("jobPostings")
+            if not isinstance(batch, list):
+                raise ValueError("Unexpected Workday response")
+            rows.extend(batch)
+            total = payload.get("total")
+            if len(batch) < limit or (isinstance(total, int) and len(rows) >= total):
+                break
+        def normalized_wd():
+            result = []
+            for row in rows:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                result.append(normalize(employer, row))
+            return result
+        return await asyncio.to_thread(normalized_wd)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", board):
         raise ValueError("Invalid employer board identifier")
     if source == "simplify":
