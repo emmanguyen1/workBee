@@ -549,6 +549,7 @@ async def request_email_verification(data: EmailVerificationRequest, request: Re
     hashed = token_hash(raw_token)
     async with connection() as conn:
         account = await user(conn, request)
+        await throttle(conn, request, "verify_email", normalized)
         await conn.execute("DELETE FROM career_email_tokens WHERE user_id = $1 AND purpose = 'verify_email'", account["id"])
         await conn.execute(
             """
@@ -622,6 +623,7 @@ async def request_password_reset(data: PasswordResetRequest, request: Request, r
     hashed = token_hash(raw_token)
     sent = False
     async with connection() as conn:
+        await throttle(conn, request, "reset_password", normalized)
         account = await conn.fetchrow(
             "SELECT id, email FROM career_accounts WHERE email = $1 AND email_verified = true",
             normalized,

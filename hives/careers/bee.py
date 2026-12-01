@@ -392,6 +392,14 @@ async def custom_prep_pack(data: CustomPrepRequest, request: Request, response: 
     pack['matched_keywords'] = matched
     pack['missing_keywords'] = missing
     pack['match_score'] = round((len(matched) / max(1, len(flat_reqs))) * 100) if flat_reqs else (75 if user_lower else 0)
+    top_skills = matched[:3] or [s.skill for s in profile.skills[:3]] or ['core technical skills']
+    bullets = [
+        f"Built and validated production workflows using {', '.join(top_skills[:2])} aligned with {job['title']} deliverables at {job['company']}.",
+        f"Collaborated across cross-functional teams to optimize reliability and measurable throughput using {top_skills[0]}.",
+    ]
+    if missing:
+        bullets.append(f"Applied foundational coursework and project prototypes in {missing[0]} to bridge target requirements for {job['company']}.")
+    pack['resume_bullets'] = bullets
 
     try:
         from hives.careers.accounts import PracticeHistoryEntry, record_practice_history

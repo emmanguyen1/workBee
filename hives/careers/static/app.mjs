@@ -954,6 +954,36 @@ const SANDBOX_CHALLENGES = [
       'Hint 1: Maintain a set of seen event_ids.',
       'Hint 2: Skip any dict where ev.get("event_id") is missing or empty.'
     ]
+  },
+  {
+    id: 'sql-clinical',
+    track: 'sql',
+    trackLabel: 'Healthcare SQL: Clinical Trial',
+    title: 'Clinical Trial Cohort Completion',
+    company: 'Mayo Clinic & Pfizer',
+    difficulty: 'Easy',
+    desc: 'Write a SQL query returning site_name, total_patients, and completion_pct rounded to 1 decimal place, ordered by completion_pct DESC then site_name ASC.',
+    schema: 'trial_enrollments (id INT, site_name TEXT, completed INT)',
+    starterCode: 'SELECT site_name,\n       COUNT(*) AS total_patients,\n       ROUND(100.0 * SUM(completed) / COUNT(*), 1) AS completion_pct\nFROM trial_enrollments\nGROUP BY site_name\nORDER BY completion_pct DESC, site_name ASC;',
+    hints: [
+      'Hint 1: SUM(completed) counts completed patients since completed is 0 or 1.',
+      'Hint 2: Multiply by 100.0 before dividing by COUNT(*) to avoid integer division.'
+    ]
+  },
+  {
+    id: 'algo-sharpe',
+    track: 'algo',
+    trackLabel: 'Finance Python: Sharpe Ratio',
+    title: 'Portfolio Sharpe Ratio',
+    company: 'Robinhood & Citadel',
+    difficulty: 'Medium',
+    desc: 'Implement sharpe_ratio(returns, risk_free=0.0) computing (mean(returns) - risk_free) / population_std(returns) rounded to 2 decimals. Return 0.0 for empty or zero-volatility returns.',
+    schema: 'Input: returns (list[float]), risk_free (float = 0.0)\nOutput: float',
+    starterCode: 'import math\n\ndef sharpe_ratio(returns: list[float], risk_free: float = 0.0) -> float:\n    if not returns:\n        return 0.0\n    mean = sum(returns) / len(returns)\n    var = sum((r - mean) ** 2 for r in returns) / len(returns)\n    std = math.sqrt(var)\n    if std < 1e-12:\n        return 0.0\n    return round((mean - risk_free) / std, 2)',
+    hints: [
+      'Hint 1: Guard against empty lists and zero standard deviation.',
+      'Hint 2: Use population standard deviation: sqrt(sum((r - mean)**2) / n).'
+    ]
   }
 ];
 
@@ -1367,6 +1397,14 @@ function setupPrepPage(){
           setTimeout(()=>copyBtn.textContent='Copy message',2000);
         }catch{}
       };
+    }
+    const bulletsEl=$('prep-resume-bullets');
+    if(bulletsEl){
+      const bullets=pack?.resume_bullets||[
+        `Built and tested ${matched.slice(0,2).join(', ')||'core'} solutions tailored for ${role} at ${company}.`,
+        `Delivered measurable project improvements using ${userSkills.slice(0,2).join(', ')||'relevant tools'}.`
+      ];
+      bulletsEl.replaceChildren(...bullets.map(b=>make('li',b)));
     }
     hydratePracticeHistory('prep-history-panel','prep-history-list','prep');
   };
@@ -2438,7 +2476,46 @@ function setupAccountEmailAndReset(){
   }
 }
 
+async function hydrateAccountPracticeSummary(){
+  if(!isAccountPage)return;
+  const panel=document.getElementById('account-practice-summary');
+  const metricsEl=document.getElementById('account-practice-metrics');
+  const listEl=document.getElementById('account-practice-list');
+  if(!panel||!listEl)return;
+  try{
+    const res=await fetch('/api/account/practice-history');
+    if(!res.ok)return;
+    const data=await res.json();
+    const items=data.items||[];
+    if(!items.length)return;
+    const interviews=items.filter(i=>i.kind==='interview');
+    const preps=items.filter(i=>i.kind==='prep');
+    const sandboxes=items.filter(i=>i.kind==='sandbox'&&i.score===100);
+    const scored=interviews.filter(i=>typeof i.score==='number');
+    const avgScore=scored.length?Math.round(scored.reduce((a,b)=>a+b.score,0)/scored.length):null;
+    if(metricsEl){
+      metricsEl.textContent=`${interviews.length} interviews${avgScore!==null?` (${avgScore}% avg)`:''} · ${preps.length} prep packs · ${sandboxes.length} sandbox solved`;
+    }
+    listEl.replaceChildren();
+    items.slice(0,6).forEach(item=>{
+      const row=make('div',undefined,'notice');
+      row.style.display='flex';
+      row.style.justifyContent='space-between';
+      row.style.alignItems='center';
+      row.style.marginTop='.5rem';
+      const left=make('div');
+      left.append(make('strong',`[${item.kind}] ${item.company||'workBee'} — ${item.title||'Session'}`));
+      if(item.created_at)left.append(make('small',' · '+relativeTime(item.created_at),'muted'));
+      row.append(left);
+      if(typeof item.score==='number')row.append(make('span',`${item.score}%`,'prep-badge '+(item.score>=70?'pass':'')));
+      listEl.append(row);
+    });
+    panel.classList.remove('hidden');
+  }catch(_){}
+}
+
 setupAccountEmailAndReset();
+hydrateAccountPracticeSummary();
 async function start(){const generation=authGeneration;try{const data=await accountFetch('session');if(generation===authGeneration)accountView(data)}catch(error){if(generation===authGeneration&&$('account-message'))$('account-message').textContent='Account storage is unavailable. You can continue in guest mode.'}if(generation===authGeneration&&(!isAccountPage||accountUser))await load()}start();
 
 document.addEventListener('workbee:bee-search',event=>{if(isAccountPage||isCustomToolPage)return;const p=event.detail||{};fillPreferences({career_fields:p.career_fields||[],opportunity_types:p.opportunity_types||[],workplaces:p.workplaces||[],query:String(p.query||'').slice(0,200),sort:'newest'});hasAccountEdits=true;refreshFilters();$('results').scrollIntoView({behavior:'smooth'})});

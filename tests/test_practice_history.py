@@ -89,6 +89,7 @@ class PracticeHistoryTests(unittest.TestCase):
         self.assertIn("ats_strategy", body)
         self.assertIn("outreach", body)
         self.assertIn("Python", body["matched_keywords"])
+        self.assertTrue(len(body.get("resume_bullets", [])) >= 2)
 
 
 if __name__ == "__main__":
