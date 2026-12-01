@@ -829,6 +829,47 @@ const SANDBOX_CHALLENGES = [
   }
 ];
 
+async function executeSandboxChallenge(challengeId,code){
+  const res=await fetch('/api/careers/sandbox/run',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({challenge_id:challengeId,code})
+  });
+  const data=await res.json();
+  if(!res.ok)throw new Error(data.detail||'Sandbox execution failed.');
+  return data;
+}
+
+function renderSandboxResultTable(container,result){
+  if(result.error){
+    const errP=make('p',result.error,'notice');
+    errP.style.borderColor='#DC2626';
+    errP.style.background='#FEF2F2';
+    errP.style.color='#991B1B';
+    container.append(errP);
+    return;
+  }
+  if(result.message){
+    const msgP=make('p',result.message,'muted');
+    msgP.style.margin='.4rem 0 .6rem';
+    container.append(msgP);
+  }
+  if(result.columns?.length){
+    const table=make('table',undefined,'sandbox-result-table');
+    const thead=make('thead'),thr=make('tr');
+    result.columns.forEach(col=>thr.append(make('th',col)));
+    thead.append(thr);table.append(thead);
+    const tbody=make('tbody');
+    (result.rows||[]).forEach(r=>{
+      const tr=make('tr');
+      r.forEach(val=>tr.append(make('td',val)));
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    container.append(table);
+  }
+}
+
 function showSandbox(initialTrack='sql'){
   const dlg=$('sandbox-dialog'),content=$('sandbox-content');
   if(!dlg||!content)return;
@@ -926,35 +967,30 @@ function showSandbox(initialTrack='sql'){
     conHeader.append(make('span','Verification Output'));
     consoleBox.append(conHeader);
 
-    runBtn.onclick=()=>{
+    runBtn.onclick=async()=>{
       runBtn.disabled=true;
       runBtn.textContent='Evaluating…';
-      setTimeout(()=>{
-        runBtn.disabled=false;
-        runBtn.textContent='Run & Verify';
-        runBtn.prepend(icon('bolt',12));
-
+      try{
+        const result=await executeSandboxChallenge(current.id,textarea.value);
         consoleBox.replaceChildren();
         const head=make('div',undefined,'sandbox-console-header');
         head.append(make('span','Verification Output'));
-        const passBadge=make('span','All Test Cases Passed ✓','sandbox-result-badge pass');
-        head.append(passBadge);
+        const badge=make('span',result.passed?'All Test Cases Passed':'Output Differs / Error','sandbox-result-badge '+(result.passed?'pass':'fail'));
+        if(!result.passed){badge.style.background='#FEE2E2';badge.style.color='#991B1B';}
+        head.append(badge);
         consoleBox.append(head);
-
-        const table=make('table',undefined,'sandbox-result-table');
-        const thead=make('thead'),thr=make('tr');
-        current.mockOutput.columns.forEach(col=>thr.append(make('th',col)));
-        thead.append(thr);table.append(thead);
-
-        const tbody=make('tbody');
-        current.mockOutput.rows.forEach(r=>{
-          const tr=make('tr');
-          r.forEach(val=>tr.append(make('td',val)));
-          tbody.append(tr);
-        });
-        table.append(tbody);
-        consoleBox.append(table);
-      },400);
+        renderSandboxResultTable(consoleBox,result);
+      }catch(err){
+        consoleBox.replaceChildren();
+        const head=make('div',undefined,'sandbox-console-header');
+        head.append(make('span','Verification Output'));
+        consoleBox.append(head);
+        renderSandboxResultTable(consoleBox,{error:err.message});
+      }finally{
+        runBtn.disabled=false;
+        runBtn.textContent='Run & Verify';
+        runBtn.prepend(icon('bolt',12));
+      }
     };
 
     body.append(consoleBox);
@@ -1017,31 +1053,47 @@ function setupSandboxPage(){
 
   const runBtn=$('page-sandbox-run');
   if(runBtn){
-    runBtn.onclick=()=>{
+    runBtn.onclick=async()=>{
       const c=SANDBOX_CHALLENGES[activeTrackIdx];
       if(!c)return;
+      runBtn.disabled=true;
       if(consoleBadge){
         consoleBadge.classList.remove('hidden');
-        consoleBadge.textContent='PASS ✓';
-        consoleBadge.className='sandbox-result-badge pass';
+        consoleBadge.textContent='RUNNING…';
+        consoleBadge.className='sandbox-result-badge';
       }
-      if(consoleOutput){
-        consoleOutput.replaceChildren();
-        const tbl=make('table',undefined,'sandbox-result-table');
-        const thead=make('thead');
-        const trH=make('tr');
-        c.mockOutput.columns.forEach(col=>trH.append(make('th',col)));
-        thead.append(trH);
-        tbl.append(thead);
-
-        const tbody=make('tbody');
-        c.mockOutput.rows.forEach(row=>{
-          const tr=make('tr');
-          row.forEach(cell=>tr.append(make('td',cell)));
-          tbody.append(tr);
-        });
-        tbl.append(tbody);
-        consoleOutput.append(tbl);
+      try{
+        const result=await executeSandboxChallenge(c.id,editorEl?editorEl.value:'');
+        if(consoleBadge){
+          consoleBadge.classList.remove('hidden');
+          if(result.passed){
+            consoleBadge.textContent='PASS';
+            consoleBadge.className='sandbox-result-badge pass';
+            consoleBadge.style.background='';
+            consoleBadge.style.color='';
+          }else{
+            consoleBadge.textContent='FAIL';
+            consoleBadge.className='sandbox-result-badge fail';
+            consoleBadge.style.background='#FEE2E2';
+            consoleBadge.style.color='#991B1B';
+          }
+        }
+        if(consoleOutput){
+          consoleOutput.replaceChildren();
+          renderSandboxResultTable(consoleOutput,result);
+        }
+      }catch(err){
+        if(consoleBadge){
+          consoleBadge.classList.remove('hidden');
+          consoleBadge.textContent='ERROR';
+          consoleBadge.className='sandbox-result-badge fail';
+        }
+        if(consoleOutput){
+          consoleOutput.replaceChildren();
+          renderSandboxResultTable(consoleOutput,{error:err.message});
+        }
+      }finally{
+        runBtn.disabled=false;
       }
     };
   }

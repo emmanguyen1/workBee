@@ -7,6 +7,7 @@ from hives.careers.api import router
 from hives.careers.accounts import router as accounts_router
 from hives.careers.oauth import router as oauth_router
 from hives.careers.subscriptions import router as subscriptions_router
+from hives.careers.sandbox import router as sandbox_router
 
 @asynccontextmanager
 async def lifespan(app):
@@ -20,6 +21,7 @@ app.include_router(oauth_router)
 app.include_router(subscriptions_router)
 app.include_router(bee_router)
 app.include_router(refresh_router)
+app.include_router(sandbox_router)
 
 
 @app.get('/health')
