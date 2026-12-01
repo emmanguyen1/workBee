@@ -295,14 +295,43 @@ async def send_weekly_digest(request: Request):
         return {"ok": True, "configured": True, "sent": 0, "failed": 0, "reason": "No open drops to send."}
 
     async with connection() as conn:
-        rows = await conn.fetch("SELECT email FROM career_subscriptions WHERE active = true")
+        rows = await conn.fetch("SELECT email, preferences FROM career_subscriptions WHERE active = true")
+
+    from hives.careers.catalog import cache as catalog_cache
+    all_jobs = [j for j in (catalog_cache() or []) if j.get("open", True)]
 
     sent = 0
     failed = 0
     for row in rows:
         email = row["email"]
+        prefs = row["preferences"] if "preferences" in row else {}
+        if isinstance(prefs, str):
+            try:
+                prefs = json.loads(prefs)
+            except Exception:
+                prefs = {}
+        custom_digest = digest
+        if isinstance(prefs, dict) and (prefs.get("career_fields") or prefs.get("workplaces")):
+            fields = set(prefs.get("career_fields") or [])
+            wps = set(prefs.get("workplaces") or [])
+            matched = [
+                {
+                    "id": j.get("id"),
+                    "title": j.get("title"),
+                    "company": j.get("company"),
+                    "location": j.get("location"),
+                    "term": prefs.get("target_term") or "Summer 2027",
+                    "apply_url": j.get("apply_url") or j.get("url"),
+                    "is_fresh": True,
+                    "workplace": j.get("workplace", "hybrid"),
+                }
+                for j in all_jobs[:200]
+                if (not fields or j.get("career_field") in fields) and (not wps or j.get("workplace") in wps)
+            ][:10]
+            if matched:
+                custom_digest = {**digest, "featured_drops": matched, "total_active_drops": len(matched)}
         unsub = build_unsubscribe_url(email)
-        subject, text_body, html_body = render_digest_email(digest, unsub)
+        subject, text_body, html_body = render_digest_email(custom_digest, unsub)
         try:
             await run_in_threadpool(_send_smtp_message, cfg, email, subject, text_body, html_body)
             sent += 1

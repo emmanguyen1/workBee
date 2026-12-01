@@ -1,0 +1,20 @@
+name: Daily Follow-Up Reminders
+
+on:
+  schedule:
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+jobs:
+  send-reminders:
+    runs-on: ubuntu-latest
+    if: vars.WORKBEE_URL != ''
+    steps:
+      - name: Trigger pipeline follow-up reminders
+        env:
+          WORKBEE_URL: ${{ vars.WORKBEE_URL }}
+          WORKBEE_DIGEST_SECRET: ${{ secrets.WORKBEE_DIGEST_SECRET }}
+        run: |
+          curl --fail --silent --show-error -X POST \
+            -H "X-Workbee-Cron-Secret: ${WORKBEE_DIGEST_SECRET}" \
+            "${WORKBEE_URL%/}/api/careers/reminders/send"

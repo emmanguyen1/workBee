@@ -39,6 +39,7 @@ async def initialize(conn):
         ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS application_details JSONB NOT NULL DEFAULT '{}'::jsonb;
         ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS email TEXT;
         ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false;
+        ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS apply_materials JSONB NOT NULL DEFAULT '{}'::jsonb;
         CREATE TABLE IF NOT EXISTS career_email_tokens (
             token_hash TEXT PRIMARY KEY,
             user_id BIGINT NOT NULL REFERENCES career_accounts(id) ON DELETE CASCADE,
@@ -767,3 +768,71 @@ async def confirm_password_reset(data: PasswordResetConfirm, request: Request, r
             await conn.execute("DELETE FROM career_sessions WHERE user_id = $1", row["user_id"])
             await conn.execute("DELETE FROM career_email_tokens WHERE token_hash = $1", hashed)
     return {"ok": True, "message": "Password updated. Please sign in with your new password."}
+
+
+class ApplyMaterials(BaseModel):
+    applicant_name: str = Field(default="", max_length=120)
+    applicant_email: str = Field(default="", max_length=254)
+    phone: str = Field(default="", max_length=40)
+    work_authorization: str = Field(default="", max_length=100)
+    portfolio_url: str = Field(default="", max_length=500)
+    default_note: str = Field(default="", max_length=1000)
+
+
+@router.get("/apply-materials")
+async def get_apply_materials(request: Request, response: Response):
+    response.headers.update(PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+        row = await conn.fetchrow("SELECT apply_materials, identity, email FROM career_accounts WHERE id=$1", account["id"])
+    materials = json_value(row["apply_materials"]) if row and "apply_materials" in row else {}
+    ident = json_value(row["identity"]) if row and "identity" in row else json_value(account["identity"])
+    return {
+        "applicant_name": materials.get("applicant_name") or ident.get("display_name") or "",
+        "applicant_email": materials.get("applicant_email") or (row["email"] if row and row.get("email") else "") or "",
+        "phone": materials.get("phone") or "",
+        "work_authorization": materials.get("work_authorization") or "",
+        "portfolio_url": materials.get("portfolio_url") or "",
+        "default_note": materials.get("default_note") or "",
+    }
+
+
+@router.put("/apply-materials")
+async def save_apply_materials(data: ApplyMaterials, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    email = data.applicant_email.strip().lower()
+    if email and not EMAIL_ADDR_RE.match(email):
+        raise HTTPException(422, "Please enter a valid applicant email address.", headers=PRIVATE)
+    payload = {
+        "applicant_name": data.applicant_name.strip(),
+        "applicant_email": email,
+        "phone": data.phone.strip(),
+        "work_authorization": data.work_authorization.strip(),
+        "portfolio_url": data.portfolio_url.strip(),
+        "default_note": data.default_note.strip(),
+    }
+    async with connection() as conn:
+        account = await user(conn, request)
+        await conn.execute(
+            "UPDATE career_accounts SET apply_materials = $2::jsonb WHERE id = $1",
+            account["id"],
+            json.dumps(payload),
+        )
+    return {"ok": True, **payload}
+
+
+@router.delete("/practice-history/{entry_id}")
+async def delete_practice_history(entry_id: int, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+        deleted = await conn.fetchval(
+            "DELETE FROM career_practice_history WHERE id = $1 AND user_id = $2 RETURNING id",
+            entry_id,
+            account["id"],
+        )
+    if not deleted:
+        raise HTTPException(404, "Practice history entry not found.", headers=PRIVATE)
+    return {"ok": True, "id": entry_id}
