@@ -259,6 +259,15 @@ def _send_smtp_message(cfg: dict, to_email: str, subject: str, text_body: str, h
             server.send_message(msg)
 
 
+async def send_html_email(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """Shared async email helper; returns False when SMTP is not configured."""
+    cfg = _smtp_config()
+    if not cfg:
+        return False
+    await run_in_threadpool(_send_smtp_message, cfg, to_email, subject, text_body, html_body)
+    return True
+
+
 @router.post("/api/careers/subscribe/send")
 async def send_weekly_digest(request: Request):
     """Send the weekly drop alert digest to active subscribers via SMTP."""
