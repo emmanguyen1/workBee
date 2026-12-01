@@ -433,3 +433,78 @@ async def instant_apply(data: InstantApplyRequest, request: Request, response: R
         "message": f"Application submitted for {data.applicant_name}! We saved your submission to your Application Pipeline."
     }
 
+
+class OneClickApplyRequest(BaseModel):
+    job_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/api/careers/apply/one-click")
+async def one_click_apply(data: OneClickApplyRequest, request: Request, response: Response):
+    from hives.careers.accounts import connection as acc_conn, json_value, same_origin, user as acc_user
+    same_origin(request)
+    response.headers.update(PRIVATE_HEADERS)
+
+    async with acc_conn() as conn:
+        account = await acc_user(conn, request)
+        row = await conn.fetchrow(
+            "SELECT apply_materials, identity, profile, email FROM career_accounts WHERE id = $1",
+            account["id"],
+        )
+        materials = json_value(row["apply_materials"]) if row and "apply_materials" in row else {}
+        ident = json_value(row["identity"]) if row and "identity" in row else json_value(account["identity"])
+        prof = json_value(row["profile"]) if row and "profile" in row else json_value(account["profile"])
+        name = (materials.get("applicant_name") or ident.get("display_name") or "").strip()
+        email = (materials.get("applicant_email") or (row["email"] if row and row.get("email") else "") or "").strip()
+        if not name or not email or "@" not in email:
+            raise HTTPException(
+                422,
+                "Save your name and email in Apply Materials before using 1-click auto-apply.",
+                headers=PRIVATE_HEADERS,
+            )
+
+        job = None
+        try:
+            job = await store.get_job(data.job_id)
+        except Exception:
+            job = None
+        title = (job or {}).get("title") or "Opportunity"
+        company = (job or {}).get("company") or "Employer"
+        apply_url = (job or {}).get("apply_url") or ""
+        skills = [s.get("skill") for s in (prof.get("skills") or []) if isinstance(s, dict) and s.get("skill")][:6]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        packet = {
+            "applicant_name": name,
+            "applicant_email": email,
+            "phone": materials.get("phone") or "",
+            "work_authorization": materials.get("work_authorization") or "",
+            "portfolio_url": materials.get("portfolio_url") or "",
+            "skills_attached": skills,
+            "cover_note": materials.get("default_note")
+            or f"Applying for {title} at {company} with saved profile skills ({', '.join(skills) if skills else 'see attached resume'}).",
+        }
+        details = {
+            "notes": f"1-Click Auto-Applied via workBee on {now_iso[:10]}.\n{packet['cover_note']}".strip(),
+            "next_action": "Confirm external submission if required" if apply_url else "Monitor application status",
+            "follow_up": None,
+            "applied_via": "one_click_auto_apply",
+            "submitted_at": now_iso,
+            "packet": packet,
+            "revision": 1,
+        }
+        await conn.execute(
+            "UPDATE career_accounts SET applications=applications || jsonb_build_object($2::text, 'applied'), application_details=application_details || jsonb_build_object($2::text, $3::jsonb) WHERE id=$1",
+            account["id"],
+            data.job_id,
+            json.dumps(details),
+        )
+
+    return {
+        "ok": True,
+        "status": "applied",
+        "job_id": data.job_id,
+        "apply_url": apply_url,
+        "applied_at": now_iso,
+        "packet": packet,
+        "message": f"1-click auto-applied to {title} at {company} using your saved materials.",
+    }
+

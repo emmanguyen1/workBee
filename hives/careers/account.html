@@ -271,6 +271,22 @@
           </div>
         </details>
       </div>
+      <div class="panel" style="margin-top:1rem;">
+        <h3 class="card-subtitle">Saved Apply Materials (1-Click Auto-Apply)</h3>
+        <p class="card-hint">Save your contact details, work authorization, and default cover note once to apply in 1 click.</p>
+        <form id="apply-materials-form" class="profile-form-grid">
+          <div><label for="mat-name">Full name</label><input id="mat-name" maxlength="120" placeholder="Jane Doe"></div>
+          <div><label for="mat-email">Email</label><input id="mat-email" type="email" maxlength="254" placeholder="jane@university.edu"></div>
+          <div><label for="mat-phone">Phone</label><input id="mat-phone" type="tel" maxlength="40" placeholder="(555) 123-4567"></div>
+          <div><label for="mat-work-auth">Work authorization</label><input id="mat-work-auth" maxlength="100" placeholder="US Citizen / F-1 OPT"></div>
+          <div class="full-span"><label for="mat-portfolio">Portfolio / LinkedIn URL</label><input id="mat-portfolio" type="url" maxlength="500" placeholder="https://linkedin.com/in/..."></div>
+          <div class="full-span"><label for="mat-note">Default cover note</label><textarea id="mat-note" rows="2" maxlength="1000" placeholder="Brief note attached to 1-click applications..."></textarea></div>
+          <div class="actions full-span">
+            <button id="save-materials-btn" type="submit" class="primary-pill-btn">Save apply materials</button>
+            <span id="apply-materials-status" class="notice muted" role="status"></span>
+          </div>
+        </form>
+      </div>
     </section>
 
     <!-- CATEGORY 3: Application Pipeline & Velocity -->

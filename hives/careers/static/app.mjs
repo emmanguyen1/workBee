@@ -421,7 +421,7 @@ function card(job) {
   }
   article.append(matchBox(job.match));
   if(job.match.has_conflict)article.append(make('p','Possible qualification conflict · review before applying','notice conflict'));
-  const actions=make('div',undefined,'card-actions'),details=make('button','View match & details','secondary');details.type='button';details.onclick=()=>showDetails(job);actions.append(details);const prep=make('button','Prep with Bee','secondary bee-prep-btn');prep.type='button';prep.prepend(icon('bolt',11));prep.onclick=()=>showPrepPack(job);actions.append(prep);const instantApply=make('button','Instant Apply','instant-apply-btn');instantApply.type='button';instantApply.prepend(icon('bolt',11));instantApply.onclick=()=>showInstantApply(job);actions.append(instantApply);const compare=make('button',compared.has(job.id)?'In shortlist ✓':'Compare','secondary compare-toggle');compare.type='button';compare.setAttribute('aria-pressed',String(compared.has(job.id)));compare.onclick=()=>toggleCompare(job);actions.append(compare);article.append(actions,tracking(job));
+  const actions=make('div',undefined,'card-actions'),details=make('button','View match & details','secondary');details.type='button';details.onclick=()=>showDetails(job);actions.append(details);const prep=make('button','Prep with Bee','secondary bee-prep-btn');prep.type='button';prep.prepend(icon('bolt',11));prep.onclick=()=>showPrepPack(job);actions.append(prep);const oneClick=make('button',saved[job.id]==='applied'?'Applied':'1-Click Apply','instant-apply-btn');oneClick.type='button';oneClick.disabled=saved[job.id]==='applied';oneClick.prepend(icon('bolt',11));oneClick.onclick=()=>oneClickApply(job,oneClick);actions.append(oneClick);const instantApply=make('button','Custom Apply','secondary');instantApply.type='button';instantApply.onclick=()=>showInstantApply(job);actions.append(instantApply);const compare=make('button',compared.has(job.id)?'In shortlist ✓':'Compare','secondary compare-toggle');compare.type='button';compare.setAttribute('aria-pressed',String(compared.has(job.id)));compare.onclick=()=>toggleCompare(job);actions.append(compare);article.append(actions,tracking(job));
   const stale=Date.now()-Date.parse(job.last_seen)>30*60000;
   const fresh=make('div',undefined,'job-freshness'+(stale?' stale':''));
   const originText=freshness.timeLabel?`First seen ${freshness.timeLabel} · `:'' ;
@@ -1485,6 +1485,30 @@ if(isSandboxPage)setupSandboxPage();
 if(isPrepPage)setupPrepPage();
 if(isBehavioralPage)setupBehavioralPage();
 
+async function oneClickApply(job,btn){
+  if(btn){btn.disabled=true;btn.textContent='Applying…';}
+  try{
+    const res=await fetch('/api/careers/apply/one-click',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({job_id:job.id})
+    });
+    if(res.status===401||res.status===422){
+      if(btn){btn.disabled=false;btn.textContent='1-Click Apply';btn.prepend(icon('bolt',11));}
+      showInstantApply(job);
+      return;
+    }
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.detail||'1-click apply failed.');
+    saved[job.id]='applied';
+    if(btn){btn.disabled=true;btn.textContent='Applied (1-Click)';}
+    if(isAccountPage&&typeof loadSavedApplications==='function')loadSavedApplications();
+  }catch(err){
+    if(btn){btn.disabled=false;btn.textContent='1-Click Apply';btn.prepend(icon('bolt',11));}
+    showInstantApply(job);
+  }
+}
+
 async function showInstantApply(job){
   const dlg=$('instant-apply-dialog'),content=$('instant-apply-content');
   if(!dlg||!content)return;
@@ -2178,6 +2202,22 @@ function renderKanbanBoard() {
         }
         select.value = job.status || 'saved';
         select.onchange = () => moveJobStage(job, select.value);
+        const delBtn = make('button', 'Remove', 'secondary text-danger');
+        delBtn.type = 'button';
+        delBtn.style.padding = '4px 8px';
+        delBtn.style.fontSize = '11px';
+        delBtn.onclick = async () => {
+          delBtn.disabled = true;
+          try {
+            const res = await fetch('/api/account/applications/' + encodeURIComponent(job.id), { method: 'DELETE' });
+            if (res.ok) {
+              delete saved[job.id];
+              await loadSavedApplications();
+            }
+          } catch (_) {}
+          finally { delBtn.disabled = false; }
+        };
+        actions.append(delBtn);
         actions.append(select);
         kCard.append(actions);
 
@@ -2555,8 +2595,49 @@ async function hydrateAccountPracticeSummary(){
   }catch(_){}
 }
 
+async function setupApplyMaterials(){
+  if(!isAccountPage)return;
+  const form=document.getElementById('apply-materials-form');
+  if(!form)return;
+  const status=document.getElementById('apply-materials-status');
+  try{
+    const res=await fetch('/api/account/apply-materials');
+    if(res.ok){
+      const d=await res.json();
+      if($('mat-name'))$('mat-name').value=d.applicant_name||'';
+      if($('mat-email'))$('mat-email').value=d.applicant_email||'';
+      if($('mat-phone'))$('mat-phone').value=d.phone||'';
+      if($('mat-work-auth'))$('mat-work-auth').value=d.work_authorization||'';
+      if($('mat-portfolio'))$('mat-portfolio').value=d.portfolio_url||'';
+      if($('mat-note'))$('mat-note').value=d.default_note||'';
+    }
+  }catch(_){}
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const btn=$('save-materials-btn');
+    if(btn)btn.disabled=true;
+    try{
+      const payload={
+        applicant_name:$('mat-name')?.value||'',
+        applicant_email:$('mat-email')?.value||'',
+        phone:$('mat-phone')?.value||'',
+        work_authorization:$('mat-work-auth')?.value||'',
+        portfolio_url:$('mat-portfolio')?.value||'',
+        default_note:$('mat-note')?.value||'',
+      };
+      const data=await accountFetch('apply-materials','PUT',payload);
+      if(status)status.textContent=data.ok?'Saved! Ready for 1-click auto-apply.':'Saved.';
+    }catch(err){
+      if(status)status.textContent=err.message;
+    }finally{
+      if(btn)btn.disabled=false;
+    }
+  };
+}
+
 setupAccountEmailAndReset();
 hydrateAccountPracticeSummary();
+setupApplyMaterials();
 async function start(){const generation=authGeneration;try{const data=await accountFetch('session');if(generation===authGeneration)accountView(data)}catch(error){if(generation===authGeneration&&$('account-message'))$('account-message').textContent='Account storage is unavailable. You can continue in guest mode.'}if(generation===authGeneration&&(!isAccountPage||accountUser))await load()}start();
 
 document.addEventListener('workbee:bee-search',event=>{if(isAccountPage||isCustomToolPage)return;const p=event.detail||{};fillPreferences({career_fields:p.career_fields||[],opportunity_types:p.opportunity_types||[],workplaces:p.workplaces||[],query:String(p.query||'').slice(0,200),sort:'newest'});hasAccountEdits=true;refreshFilters();$('results').scrollIntoView({behavior:'smooth'})});

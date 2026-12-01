@@ -379,4 +379,5 @@ test('account email verification, reset forms, sandbox history, and source healt
   assert.ok(accHtml.includes('id="account-practice-summary"'), 'account practice summary');
   assert.ok(prepHtml.includes('id="prep-resume-bullets"'), 'prep resume bullets');
   assert.ok(prepHtml.includes('id="prep-download-sheet-btn"'), 'prep download study sheet button');
+  assert.ok(accHtml.includes('id="apply-materials-form"'), 'apply materials form');
 });
