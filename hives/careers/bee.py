@@ -324,12 +324,29 @@ async def prep_pack(data:PrepRequest,request:Request,response:Response):
             raise HTTPException(404,'Opportunity not found.')
     except HTTPException:raise
     except Exception as exc:raise HTTPException(503,'Catalog unavailable.') from exc
+    pack = None
     if enabled():
         try:
-            return await generate_prep_pack(job,data.profile)
+            pack = await generate_prep_pack(job,data.profile)
         except Exception:
             pass
-    return local_prep_pack(job,data.profile)
+    if pack is None:
+        pack = local_prep_pack(job,data.profile)
+    try:
+        from hives.careers.accounts import PracticeHistoryEntry, record_practice_history
+        await record_practice_history(
+            request,
+            PracticeHistoryEntry(
+                kind='prep',
+                job_id=str(data.job_id),
+                title=str(job.get('title') or 'Role')[:200],
+                company=str(job.get('company') or 'Employer')[:120],
+                summary={'ats_keywords': pack.get('ats_keywords', [])[:8]},
+            ),
+        )
+    except Exception:
+        pass
+    return pack
 
 
 
@@ -851,6 +868,7 @@ async def interview_start(data: InterviewStartRequest, request: Request, respons
             'competency': data.competency,
         },
         'questions': questions,
+        'scores': [],
         'created_at': monotonic(),
     }
 
@@ -895,7 +913,29 @@ async def interview_answer(data: InterviewAnswerRequest, request: Request, respo
         nq = questions[next_index]
         next_question = {'index': next_index, 'type': nq['type'], 'text': nq['text'], 'context': nq['context']}
 
+    if isinstance(feedback.get('score'), (int, float)):
+        session.setdefault('scores', []).append(int(feedback['score']))
+
     if completed:
+        scores = session.get('scores') or []
+        avg_score = round(sum(scores) / len(scores)) if scores else None
+        job_meta = session.get('job') or {}
+        try:
+            from hives.careers.accounts import PracticeHistoryEntry, record_practice_history
+            await record_practice_history(
+                request,
+                PracticeHistoryEntry(
+                    kind='interview',
+                    job_id=str(job_meta.get('job_id') or ''),
+                    title=str(job_meta.get('job_title') or 'Role')[:200],
+                    company=str(job_meta.get('company') or 'Employer')[:120],
+                    industry=str(job_meta.get('career_field') or '')[:80],
+                    score=avg_score,
+                    summary={'questions_answered': len(questions), 'competency': job_meta.get('competency') or ''},
+                ),
+            )
+        except Exception:
+            pass
         _INTERVIEW_SESSIONS.pop(data.session_id, None)
 
     return {

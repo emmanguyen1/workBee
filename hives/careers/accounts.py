@@ -42,6 +42,19 @@ async def initialize(conn):
         CREATE TABLE IF NOT EXISTS career_auth_attempts (
             key TEXT PRIMARY KEY, started_at TIMESTAMPTZ NOT NULL DEFAULT now(), attempts INTEGER NOT NULL DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS career_practice_history (
+            id BIGSERIAL PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES career_accounts(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            job_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            company TEXT NOT NULL,
+            industry TEXT NOT NULL DEFAULT '',
+            score INTEGER,
+            summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS career_practice_history_user_idx ON career_practice_history(user_id, created_at DESC);
     """)
 
 
@@ -382,3 +395,116 @@ async def save_application_details(job_id: str,data: ApplicationDetails,request:
                 value['custom_job'] = current['custom_job']
             await conn.execute('UPDATE career_accounts SET application_details=application_details || jsonb_build_object($2::text,$3::jsonb) WHERE id=$1',account['id'],job_id,json.dumps(value))
             return value
+
+
+class PracticeHistoryEntry(BaseModel):
+    kind: Literal["interview", "prep"]
+    job_id: str = Field(default="", max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    company: str = Field(min_length=1, max_length=120)
+    industry: str = Field(default="", max_length=80)
+    score: int | None = Field(default=None, ge=0, le=100)
+    summary: dict = Field(default_factory=dict)
+
+
+async def record_practice_history(request: Request, entry: PracticeHistoryEntry) -> dict | None:
+    """Best-effort persistence of practice/prep sessions for signed-in users."""
+    if not request.cookies.get(COOKIE):
+        return None
+    try:
+        async with connection() as conn:
+            account = await user(conn, request)
+            row = await conn.fetchrow(
+                """
+                INSERT INTO career_practice_history (user_id, kind, job_id, title, company, industry, score, summary)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+                RETURNING id, kind, job_id, title, company, industry, score, summary, created_at
+                """,
+                account["id"],
+                entry.kind,
+                entry.job_id,
+                entry.title,
+                entry.company,
+                entry.industry,
+                entry.score,
+                json.dumps(entry.summary),
+            )
+            return {
+                "id": row["id"],
+                "kind": row["kind"],
+                "job_id": row["job_id"],
+                "title": row["title"],
+                "company": row["company"],
+                "industry": row["industry"],
+                "score": row["score"],
+                "summary": json_value(row["summary"]),
+                "created_at": row["created_at"].isoformat(),
+            }
+    except Exception:
+        return None
+
+
+@router.get("/practice-history")
+async def list_practice_history(request: Request, response: Response):
+    response.headers.update(PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+        rows = await conn.fetch(
+            """
+            SELECT id, kind, job_id, title, company, industry, score, summary, created_at
+            FROM career_practice_history
+            WHERE user_id = $1
+            ORDER BY created_at DESC
+            LIMIT 25
+            """,
+            account["id"],
+        )
+        items = [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "job_id": r["job_id"],
+                "title": r["title"],
+                "company": r["company"],
+                "industry": r["industry"],
+                "score": r["score"],
+                "summary": json_value(r["summary"]),
+                "created_at": r["created_at"].isoformat(),
+            }
+            for r in rows
+        ]
+        return {"items": items}
+
+
+@router.post("/practice-history", status_code=201)
+async def create_practice_history(entry: PracticeHistoryEntry, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+        row = await conn.fetchrow(
+            """
+            INSERT INTO career_practice_history (user_id, kind, job_id, title, company, industry, score, summary)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+            RETURNING id, kind, job_id, title, company, industry, score, summary, created_at
+            """,
+            account["id"],
+            entry.kind,
+            entry.job_id,
+            entry.title,
+            entry.company,
+            entry.industry,
+            entry.score,
+            json.dumps(entry.summary),
+        )
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "job_id": row["job_id"],
+            "title": row["title"],
+            "company": row["company"],
+            "industry": row["industry"],
+            "score": row["score"],
+            "summary": json_value(row["summary"]),
+            "created_at": row["created_at"].isoformat(),
+        }

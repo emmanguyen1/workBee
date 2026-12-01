@@ -307,6 +307,15 @@ async def early_college_programs(response: Response):
     return {'programs': program_catalog(), 'note': 'Program research is separate from live job counts. Confirm current eligibility and availability on the official page.'}
 
 
+@router.get('/api/careers/sources/health')
+async def sources_health(response: Response):
+    response.headers.update(PRIVATE_HEADERS)
+    try:
+        return await store.source_health()
+    except Exception as exc:
+        raise HTTPException(503, 'Source health storage is unavailable.') from exc
+
+
 @router.get('/account',response_class=HTMLResponse)
 async def account_page(response: Response):
     response.headers.update(PRIVATE_HEADERS)
