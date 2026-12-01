@@ -124,6 +124,38 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(res_py.status_code, 200)
         self.assertTrue(res_py.json()["passed"])
 
+    def test_healthcare_sql_and_finance_sharpe(self):
+        sql = (
+            "SELECT site_name, COUNT(*) AS total_patients, "
+            "ROUND(100.0 * SUM(completed) / COUNT(*), 1) AS completion_pct "
+            "FROM trial_enrollments GROUP BY site_name "
+            "ORDER BY completion_pct DESC, site_name ASC;"
+        )
+        res_sql = self.client.post(
+            "/api/careers/sandbox/run",
+            json={"challenge_id": "sql-clinical", "code": sql},
+            headers={"origin": "http://testserver"},
+        )
+        self.assertEqual(res_sql.status_code, 200)
+        self.assertTrue(res_sql.json()["passed"])
+        self.assertEqual(res_sql.json()["rows"][0][0], "UCSF Medical Center")
+
+        py_code = (
+            "import math\n"
+            "def sharpe_ratio(returns, risk_free=0.0):\n"
+            "    if not returns: return 0.0\n"
+            "    m = sum(returns) / len(returns)\n"
+            "    s = math.sqrt(sum((r - m) ** 2 for r in returns) / len(returns))\n"
+            "    return 0.0 if s < 1e-12 else round((m - risk_free) / s, 2)\n"
+        )
+        res_py = self.client.post(
+            "/api/careers/sandbox/run",
+            json={"challenge_id": "algo-sharpe", "code": py_code},
+            headers={"origin": "http://testserver"},
+        )
+        self.assertEqual(res_py.status_code, 200)
+        self.assertTrue(res_py.json()["passed"])
+
     def test_unknown_challenge_returns_404(self):
         res = self.client.post(
             "/api/careers/sandbox/run",

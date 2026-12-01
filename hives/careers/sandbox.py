@@ -112,6 +112,27 @@ def _seed_funnel_db(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _seed_clinical_db(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+        CREATE TABLE trial_enrollments (
+            id INTEGER PRIMARY KEY,
+            site_name TEXT NOT NULL,
+            completed INTEGER NOT NULL
+        );
+        INSERT INTO trial_enrollments (id, site_name, completed) VALUES
+            (1, 'Mayo Clinic Rochester', 1),
+            (2, 'Mayo Clinic Rochester', 1),
+            (3, 'Mayo Clinic Rochester', 1),
+            (4, 'Mayo Clinic Rochester', 0),
+            (5, 'Boston General', 1),
+            (6, 'Boston General', 1),
+            (7, 'Boston General', 0),
+            (8, 'Boston General', 0),
+            (9, 'UCSF Medical Center', 1),
+            (10, 'UCSF Medical Center', 1);
+    """)
+
+
 SQL_CHALLENGES = {
     "sql-compensation": {
         "seed": _seed_compensation_db,
@@ -143,6 +164,16 @@ SQL_CHALLENGES = {
             "FROM funnel_events "
             "GROUP BY stage "
             "ORDER BY users DESC"
+        ),
+    },
+    "sql-clinical": {
+        "seed": _seed_clinical_db,
+        "reference": (
+            "SELECT site_name, COUNT(*) AS total_patients, "
+            "ROUND(100.0 * SUM(completed) / COUNT(*), 1) AS completion_pct "
+            "FROM trial_enrollments "
+            "GROUP BY site_name "
+            "ORDER BY completion_pct DESC, site_name ASC"
         ),
     },
 }
@@ -388,6 +419,68 @@ _run_tests()
         return {"ok": False, "passed": False, "error": "Could not parse test runner output.", "columns": [], "rows": []}
 
 
+def run_sharpe_challenge(code: str) -> dict:
+    ast_err = _validate_python_ast(code)
+    if ast_err:
+        return {"ok": False, "passed": False, "error": ast_err, "columns": [], "rows": []}
+
+    harness = (
+        "import json\n"
+        + code
+        + "\n\n"
+        + """
+def _run_tests():
+    if 'sharpe_ratio' not in globals():
+        print(json.dumps({"ok": False, "passed": False, "error": "Function sharpe_ratio(returns, risk_free=0.0) is not defined.", "columns": [], "rows": []}))
+        return
+    r1 = round(float(sharpe_ratio([0.02, 0.04, 0.06], 0.01)), 2)
+    c1 = abs(r1 - 1.84) <= 0.02
+    r2 = round(float(sharpe_ratio([0.05, 0.05, 0.05], 0.01)), 2)
+    c2 = r2 == 0.0
+    r3 = round(float(sharpe_ratio([], 0.01)), 2)
+    c3 = r3 == 0.0
+    cases = [
+        ["Test 1: Positive Excess", "[0.02, 0.04, 0.06], rf=0.01", "1.84", str(r1), "PASS" if c1 else "FAIL"],
+        ["Test 2: Zero Volatility", "[0.05, 0.05, 0.05], rf=0.01", "0.0", str(r2), "PASS" if c2 else "FAIL"],
+        ["Test 3: Empty Returns", "[], rf=0.01", "0.0", str(r3), "PASS" if c3 else "FAIL"],
+    ]
+    passed = c1 and c2 and c3
+    print(json.dumps({
+        "ok": True,
+        "passed": passed,
+        "columns": ["Test Case", "Input", "Expected", "Actual", "Status"],
+        "rows": cases,
+        "message": "All 3 test cases passed." if passed else "One or more test cases failed."
+    }))
+
+_run_tests()
+"""
+    )
+
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", harness],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "passed": False, "error": "Execution timed out (2.5s limit).", "columns": [], "rows": []}
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    if proc.returncode != 0:
+        err = (proc.stderr or "Execution failed.").strip().splitlines()[-1]
+        return {"ok": False, "passed": False, "error": err, "columns": [], "rows": []}
+
+    try:
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        result["elapsed_ms"] = elapsed_ms
+        return result
+    except Exception:
+        return {"ok": False, "passed": False, "error": "Could not parse test runner output.", "columns": [], "rows": []}
+
+
 @router.post("/run")
 async def run_sandbox(data: SandboxRunRequest, request: Request):
     from hives.careers.accounts import same_origin
@@ -399,6 +492,8 @@ async def run_sandbox(data: SandboxRunRequest, request: Request):
         result = run_ratelimiter_challenge(data.code)
     elif cid == "algo-dedup":
         result = run_dedup_challenge(data.code)
+    elif cid == "algo-sharpe":
+        result = run_sharpe_challenge(data.code)
     else:
         raise HTTPException(404, "Unknown sandbox challenge.")
 

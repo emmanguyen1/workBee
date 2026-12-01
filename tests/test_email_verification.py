@@ -14,6 +14,7 @@ class EmailVerificationAndResetTests(unittest.IsolatedAsyncioTestCase):
     def test_request_and_verify_email(self):
         mock_conn = AsyncMock()
         mock_conn.execute = AsyncMock()
+        mock_conn.fetchval = AsyncMock(return_value=1)
         mock_conn.fetchrow = AsyncMock(return_value={"user_id": 10, "email": "emma@usf.edu"})
         mock_tx = MagicMock()
         mock_tx.__aenter__ = AsyncMock(return_value=None)
@@ -45,6 +46,7 @@ class EmailVerificationAndResetTests(unittest.IsolatedAsyncioTestCase):
     def test_password_reset_flow_and_invalid_token(self):
         mock_conn = AsyncMock()
         mock_conn.execute = AsyncMock()
+        mock_conn.fetchval = AsyncMock(return_value=1)
         mock_conn.fetchrow = AsyncMock(side_effect=[{"id": 10, "email": "emma@usf.edu"}, {"user_id": 10}, None])
         mock_tx = MagicMock()
         mock_tx.__aenter__ = AsyncMock(return_value=None)
@@ -80,6 +82,19 @@ class EmailVerificationAndResetTests(unittest.IsolatedAsyncioTestCase):
                 headers={"origin": "http://testserver"},
             )
             self.assertEqual(bad_res.status_code, 400)
+
+    def test_password_reset_rate_limited_after_five_attempts(self):
+        mock_conn = AsyncMock()
+        mock_conn.fetchval = AsyncMock(return_value=6)
+        with patch("hives.careers.accounts.connection") as mock_ctx:
+            mock_ctx.return_value.__aenter__.return_value = mock_conn
+            mock_ctx.return_value.__aexit__.return_value = None
+            res = self.client.post(
+                "/api/account/password/request-reset",
+                json={"email": "emma@usf.edu"},
+                headers={"origin": "http://testserver"},
+            )
+            self.assertEqual(res.status_code, 429)
 
     async def test_digest_runner_unconfigured_and_configured(self):
         with patch.dict(os.environ, {"WORKBEE_SMTP_HOST": ""}, clear=False):

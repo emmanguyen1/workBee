@@ -375,4 +375,7 @@ test('account email verification, reset forms, sandbox history, and source healt
   assert.ok(accHtml.includes('id="verify-email-form"'), 'email verification form');
   assert.ok(sandboxHtml.includes('id="sandbox-history-panel"'), 'sandbox history panel');
   assert.ok(pageHtml.includes('id="sources-health-summary"'), 'sources health summary');
+  const prepHtml = await fs.readFile(new URL('../hives/careers/prep.html', import.meta.url), 'utf8');
+  assert.ok(accHtml.includes('id="account-practice-summary"'), 'account practice summary');
+  assert.ok(prepHtml.includes('id="prep-resume-bullets"'), 'prep resume bullets');
 });
