@@ -349,6 +349,68 @@ async def prep_pack(data:PrepRequest,request:Request,response:Response):
     return pack
 
 
+class CustomPrepRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    company: str = Field(min_length=1, max_length=120)
+    description: str = Field(default='', max_length=20000)
+    skills: list[str] = Field(default_factory=list, max_length=100)
+    job_id: str = Field(default='', max_length=200)
+
+
+@router.post('/prep/custom')
+async def custom_prep_pack(data: CustomPrepRequest, request: Request, response: Response):
+    same_origin(request)
+    throttle(request)
+    response.headers['Cache-Control'] = 'no-store'
+    from hives.careers.matching import SkillEvidence, requirements as extract_requirements
+    from hives.careers.taxonomy import career_field
+
+    desc = data.description.strip() or f"{data.title} at {data.company}"
+    reqs = extract_requirements(desc)
+    job = {
+        'id': data.job_id or 'custom',
+        'title': data.title.strip(),
+        'company': data.company.strip(),
+        'description': desc,
+        'requirements': reqs,
+        'career_field': career_field(data.title, ''),
+    }
+    profile = Profile(skills=[SkillEvidence(skill=s.strip()) for s in data.skills if s.strip()][:50])
+    pack = None
+    if enabled():
+        try:
+            pack = await generate_prep_pack(job, profile)
+        except Exception:
+            pass
+    if pack is None:
+        pack = local_prep_pack(job, profile)
+
+    flat_reqs = [s for group in reqs for s in group.get('skills', [])]
+    user_lower = {s.skill.lower() for s in profile.skills}
+    matched = [r for r in flat_reqs if r.lower() in user_lower]
+    missing = [r for r in flat_reqs if r.lower() not in user_lower]
+    pack['matched_keywords'] = matched
+    pack['missing_keywords'] = missing
+    pack['match_score'] = round((len(matched) / max(1, len(flat_reqs))) * 100) if flat_reqs else (75 if user_lower else 0)
+
+    try:
+        from hives.careers.accounts import PracticeHistoryEntry, record_practice_history
+        await record_practice_history(
+            request,
+            PracticeHistoryEntry(
+                kind='prep',
+                job_id=data.job_id,
+                title=job['title'][:200],
+                company=job['company'][:120],
+                score=pack['match_score'],
+                summary={'matched_keywords': matched[:8], 'missing_keywords': missing[:8]},
+            ),
+        )
+    except Exception:
+        pass
+    return pack
+
+
 
 # ---------------------------------------------------------------------------
 # Interactive Mock Interview session store
