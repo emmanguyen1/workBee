@@ -292,6 +292,92 @@ async def save_application(job_id: str, data: Application, request: Request, res
         return {"job_id": job_id, "status": data.status}
 
 
+@router.delete("/applications/{job_id:path}")
+async def delete_application(job_id: str, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    if not re.fullmatch(r"[A-Za-z0-9_:.-]{1,200}", job_id):
+        raise HTTPException(400, "Invalid job identifier.", headers=PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+        await conn.execute(
+            "UPDATE career_accounts SET applications=applications-$2::text, application_details=application_details-$2::text WHERE id=$1",
+            account["id"],
+            job_id,
+        )
+    return {"ok": True, "job_id": job_id}
+
+
+class BulkApplicationUpdate(BaseModel):
+    job_ids: list[str] = Field(min_length=1, max_length=100)
+    status: STAGES
+
+
+@router.patch("/applications/bulk")
+async def bulk_update_applications(data: BulkApplicationUpdate, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    valid_ids = [jid for jid in data.job_ids if re.fullmatch(r"[A-Za-z0-9_:.-]{1,200}", jid)]
+    if not valid_ids:
+        raise HTTPException(400, "No valid job identifiers provided.", headers=PRIVATE)
+    async with connection() as conn:
+        async with conn.transaction():
+            account = await user(conn, request)
+            apps = dict(json_value(account["applications"]))
+            details = dict(json_value(account["application_details"]))
+            for jid in valid_ids:
+                if data.status:
+                    apps[jid] = data.status
+                else:
+                    apps.pop(jid, None)
+                    details.pop(jid, None)
+            if len(apps) > 2000:
+                raise HTTPException(400, "Application limit reached.", headers=PRIVATE)
+            await conn.execute(
+                "UPDATE career_accounts SET applications=$2::jsonb, application_details=$3::jsonb WHERE id=$1",
+                account["id"],
+                json.dumps(apps),
+                json.dumps(details),
+            )
+    return {"ok": True, "updated": len(valid_ids), "status": data.status}
+
+
+@router.get("/pipeline/summary")
+async def pipeline_summary(request: Request, response: Response):
+    response.headers.update(PRIVATE)
+    async with connection() as conn:
+        account = await user(conn, request)
+    apps = json_value(account["applications"])
+    details = json_value(account["application_details"])
+    stages = {s: 0 for s in ("saved", "preparing", "applied", "interview", "offer", "rejected", "dismissed")}
+    for st in apps.values():
+        if st in stages:
+            stages[st] += 1
+    submitted = stages["applied"] + stages["interview"] + stages["offer"] + stages["rejected"]
+    responded = stages["interview"] + stages["offer"] + stages["rejected"]
+    today = datetime.now(timezone.utc).date()
+    due_followups = 0
+    for jid, d in details.items():
+        if not isinstance(d, dict) or apps.get(jid) in {"rejected", "dismissed"}:
+            continue
+        raw_fu = d.get("follow_up")
+        if raw_fu:
+            try:
+                fu = date.fromisoformat(str(raw_fu)[:10])
+                if 0 <= (fu - today).days <= 3:
+                    due_followups += 1
+            except ValueError:
+                pass
+    return {
+        "total": len(apps),
+        "total_active": len(apps) - stages["rejected"] - stages["dismissed"],
+        "stages": stages,
+        "response_rate_pct": round((responded / submitted) * 100) if submitted else 0,
+        "interview_rate_pct": round(((stages["interview"] + stages["offer"]) / submitted) * 100) if submitted else 0,
+        "due_followups": due_followups,
+    }
+
+
 @router.get('/applications')
 async def saved_applications(request: Request,response: Response):
     response.headers.update(PRIVATE)
