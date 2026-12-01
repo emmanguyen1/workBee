@@ -1,4 +1,5 @@
 """Tests for workBee email subscription and drop alert digest engine."""
+from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import patch, AsyncMock
 from hives.careers.subscriptions import subscribe, digest_preview, SubscribeRequest
@@ -32,6 +33,7 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[1], "student@university.edu")
 
     async def test_digest_preview_generates_featured_drops(self):
+        now = datetime.now(timezone.utc)
         mock_jobs = [
             {
                 "id": "gh:apple:123",
@@ -39,7 +41,7 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
                 "company": "Apple",
                 "location": "Cupertino, CA",
                 "open": True,
-                "first_seen": "2026-11-15T00:00:00Z",
+                "first_seen": (now - timedelta(days=2)).isoformat(),
                 "apply_url": "https://jobs.apple.com/123",
                 "workplace": "onsite",
             },
@@ -49,7 +51,7 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
                 "company": "Google",
                 "location": "New York, NY",
                 "open": True,
-                "first_seen": "2026-11-16T00:00:00Z",
+                "first_seen": (now - timedelta(days=1)).isoformat(),
                 "apply_url": "https://careers.google.com/456",
                 "workplace": "hybrid",
             }
