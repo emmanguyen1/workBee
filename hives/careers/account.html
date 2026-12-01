@@ -347,6 +347,25 @@
                   <input id="account-password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="At least 12 characters">
                 </div>
                 <button id="auth-submit" type="submit" class="primary-pill-btn auth-submit-btn">Sign in to workBee</button>
+                <div style="margin-top:.5rem;text-align:right;">
+                  <button id="forgot-password-toggle" type="button" class="text-button">Forgot password?</button>
+                </div>
+              </form>
+              <form id="password-reset-request-form" class="auth-form-clean hidden" style="margin-top:.75rem;">
+                <div class="auth-input-group">
+                  <label for="reset-request-email">Verified account email</label>
+                  <input id="reset-request-email" type="email" maxlength="254" required placeholder="you@university.edu">
+                </div>
+                <button type="submit" class="secondary">Send password reset link</button>
+                <p id="reset-request-status" class="notice muted" role="status"></p>
+              </form>
+              <form id="password-reset-confirm-form" class="auth-form-clean hidden" style="margin-top:.75rem;">
+                <div class="auth-input-group">
+                  <label for="reset-new-password">New password (min 12 chars)</label>
+                  <input id="reset-new-password" type="password" minlength="12" maxlength="128" required placeholder="At least 12 characters">
+                </div>
+                <button type="submit" class="primary-pill-btn">Update password</button>
+                <p id="reset-confirm-status" class="notice muted" role="status"></p>
               </form>
               <div class="social-signin" id="social-signin">
                 <div class="social-divider"><span>or connect with</span></div>
@@ -369,6 +388,18 @@
               <p class="notice muted">Connect a provider here to use it with this same profile and saved applications. Save any profile edits before connecting.</p>
               <div id="provider-connections" class="provider-connections"></div>
               <p id="connection-message" class="notice" role="status"></p>
+            </section>
+            <section class="panel account-connections" aria-labelledby="email-recovery-title" style="margin-top:1rem;">
+              <h2 id="email-recovery-title">Account email &amp; recovery</h2>
+              <p class="notice muted">Verify an email address to enable password reset for this account.</p>
+              <form id="verify-email-form" class="auth-form-clean">
+                <div class="auth-input-group">
+                  <label for="verify-email-input">Email address</label>
+                  <input id="verify-email-input" type="email" maxlength="254" required placeholder="you@university.edu">
+                </div>
+                <button type="submit" class="secondary">Send verification email</button>
+                <p id="verify-email-status" class="notice muted" role="status"></p>
+              </form>
             </section>
           </div>
         </div>

@@ -796,6 +796,7 @@ if(sourcesDialog){
 if($('open-sources-dialog')&&sourcesDialog)$('open-sources-dialog').onclick=async()=>{
   sourcesDialog.showModal();
   const sumEl=document.getElementById('sources-health-summary');
+  const sourcesEl=document.getElementById('sources');
   if(!sumEl)return;
   try{
     const res=await fetch('/api/careers/sources/health');
@@ -804,6 +805,25 @@ if($('open-sources-dialog')&&sourcesDialog)$('open-sources-dialog').onclick=asyn
     const s=data.summary||{};
     sumEl.textContent=`Feed health (${data.total||0} configured): ${s.healthy||0} healthy, ${s.stale||0} stale, ${s.failing||0} failing, ${s.uninitialized||0} uninitialized.`;
     sumEl.classList.remove('hidden');
+    if(sourcesEl&&Array.isArray(data.sources)&&data.sources.length){
+      const list=make('div');
+      list.style.marginTop='.75rem';
+      data.sources.slice(0,30).forEach(src=>{
+        const row=make('div',undefined,'notice');
+        row.style.display='flex';
+        row.style.justifyContent='space-between';
+        row.style.alignItems='center';
+        row.style.marginTop='.35rem';
+        const left=make('div');
+        left.append(make('strong',`${src.company} (${src.source})`));
+        if(src.error)left.append(make('small',' · '+src.error,'muted'));
+        else if(src.open_count)left.append(make('small',` · ${src.open_count} open`,'muted'));
+        const badge=make('span',src.status,'prep-badge '+(src.status==='healthy'?'pass':''));
+        row.append(left,badge);
+        list.append(row);
+      });
+      sourcesEl.replaceChildren(list);
+    }
   }catch(_){}
 };
 if($('close-sources-dialog')&&sourcesDialog)$('close-sources-dialog').onclick=()=>sourcesDialog.close();
@@ -1110,6 +1130,7 @@ function showSandbox(initialTrack='sql'){
 function setupSandboxPage(){
   const tracksEl=$('page-sandbox-tracks');
   if(!tracksEl)return;
+  hydratePracticeHistory('sandbox-history-panel','sandbox-history-list','sandbox');
   let activeTrackIdx=0;
   let currentHints=0;
 
@@ -1190,6 +1211,7 @@ function setupSandboxPage(){
           consoleOutput.replaceChildren();
           renderSandboxResultTable(consoleOutput,result);
         }
+        hydratePracticeHistory('sandbox-history-panel','sandbox-history-list','sandbox');
       }catch(err){
         if(consoleBadge){
           consoleBadge.classList.remove('hidden');
@@ -2360,6 +2382,63 @@ if(isAccountPage){
 async function refreshAccount(){const generation=authGeneration;try{const data=await accountFetch('session');if(generation!==authGeneration)return;const changed=data.user?.username!==accountUser?.username||data.revision!==accountRevision;if(changed){if(isAccountPage&&hasAccountEdits&&data.user?.username===accountUser?.username){$('account-message').textContent='Your saved profile changed elsewhere. Reload saved account data when ready.';return}if(data.user?.username!==accountUser?.username)++authGeneration;if(!isAccountPage&&!isCustomToolPage){compared.clear();renderComparison()}accountView(data);if(!data.user){fill({});savedProfile={};saved={}}if(!isAccountPage||accountUser)await load()}else if(data.user){saved=data.applications||{};if(isAccountPage)await loadSavedApplications();else if(visibleJobs.length&&$('jobs'))$('jobs').replaceChildren(...visibleJobs.map(card))}}catch{}}
 window.addEventListener('focus',refreshAccount);
 if('BroadcastChannel' in window){const channel=new BroadcastChannel('workbee-account');channel.onmessage=event=>{if(event.data?.type==='saved')refreshAccount()}}
+function setupAccountEmailAndReset(){
+  if(!isAccountPage)return;
+  const forgotBtn=document.getElementById('forgot-password-toggle');
+  const reqForm=document.getElementById('password-reset-request-form');
+  const confForm=document.getElementById('password-reset-confirm-form');
+  const verifyForm=document.getElementById('verify-email-form');
+
+  if(forgotBtn&&reqForm){
+    forgotBtn.onclick=()=>reqForm.classList.toggle('hidden');
+  }
+  if(reqForm){
+    reqForm.onsubmit=async event=>{
+      event.preventDefault();
+      const email=(document.getElementById('reset-request-email')?.value||'').trim();
+      const status=document.getElementById('reset-request-status');
+      try{
+        const data=await accountFetch('password/request-reset','POST',{email});
+        if(status)status.textContent=data.message||'Reset link requested.';
+      }catch(err){
+        if(status)status.textContent=err.message;
+      }
+    };
+  }
+  const resetToken=new URLSearchParams(window.location.search).get('reset_token');
+  if(resetToken&&confForm){
+    confForm.classList.remove('hidden');
+    if(document.getElementById('auth-details'))document.getElementById('auth-details').open=true;
+    switchAccountTab('tab-security');
+    confForm.onsubmit=async event=>{
+      event.preventDefault();
+      const new_password=document.getElementById('reset-new-password')?.value||'';
+      const status=document.getElementById('reset-confirm-status');
+      try{
+        const data=await accountFetch('password/reset','POST',{token:resetToken,new_password});
+        if(status)status.textContent=data.message||'Password updated.';
+        confForm.reset();
+      }catch(err){
+        if(status)status.textContent=err.message;
+      }
+    };
+  }
+  if(verifyForm){
+    verifyForm.onsubmit=async event=>{
+      event.preventDefault();
+      const email=(document.getElementById('verify-email-input')?.value||'').trim();
+      const status=document.getElementById('verify-email-status');
+      try{
+        const data=await accountFetch('email/request-verification','POST',{email});
+        if(status)status.textContent=data.message||'Verification email sent.';
+      }catch(err){
+        if(status)status.textContent=err.message;
+      }
+    };
+  }
+}
+
+setupAccountEmailAndReset();
 async function start(){const generation=authGeneration;try{const data=await accountFetch('session');if(generation===authGeneration)accountView(data)}catch(error){if(generation===authGeneration&&$('account-message'))$('account-message').textContent='Account storage is unavailable. You can continue in guest mode.'}if(generation===authGeneration&&(!isAccountPage||accountUser))await load()}start();
 
 document.addEventListener('workbee:bee-search',event=>{if(isAccountPage||isCustomToolPage)return;const p=event.detail||{};fillPreferences({career_fields:p.career_fields||[],opportunity_types:p.opportunity_types||[],workplaces:p.workplaces||[],query:String(p.query||'').slice(0,200),sort:'newest'});hasAccountEdits=true;refreshFilters();$('results').scrollIntoView({behavior:'smooth'})});
