@@ -1,6 +1,7 @@
 """Local sessions and private state; provider identities are handled in oauth.py."""
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -10,7 +11,8 @@ from datetime import date, datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
@@ -35,6 +37,15 @@ async def initialize(conn):
         );
         ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS identity JSONB NOT NULL DEFAULT '{}'::jsonb;
         ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS application_details JSONB NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS email TEXT;
+        ALTER TABLE career_accounts ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false;
+        CREATE TABLE IF NOT EXISTS career_email_tokens (
+            token_hash TEXT PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES career_accounts(id) ON DELETE CASCADE,
+            purpose TEXT NOT NULL,
+            email TEXT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS career_sessions (
             token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES career_accounts(id) ON DELETE CASCADE,
             expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '30 days'
@@ -508,3 +519,163 @@ async def create_practice_history(entry: PracticeHistoryEntry, request: Request,
             "summary": json_value(row["summary"]),
             "created_at": row["created_at"].isoformat(),
         }
+
+
+EMAIL_ADDR_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+
+
+class EmailVerificationRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
+
+
+@router.post("/email/request-verification")
+async def request_email_verification(data: EmailVerificationRequest, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    normalized = data.email.strip().lower()
+    if not EMAIL_ADDR_RE.match(normalized):
+        raise HTTPException(422, "Please enter a valid email address.", headers=PRIVATE)
+
+    raw_token = secrets.token_urlsafe(32)
+    hashed = token_hash(raw_token)
+    async with connection() as conn:
+        account = await user(conn, request)
+        await conn.execute("DELETE FROM career_email_tokens WHERE user_id = $1 AND purpose = 'verify_email'", account["id"])
+        await conn.execute(
+            """
+            INSERT INTO career_email_tokens (token_hash, user_id, purpose, email, expires_at)
+            VALUES ($1, $2, 'verify_email', $3, now() + interval '24 hours')
+            """,
+            hashed,
+            account["id"],
+            normalized,
+        )
+
+    root = (os.getenv("WORKBEE_PUBLIC_URL") or str(request.base_url)).rstrip("/")
+    verify_url = f"{root}/api/account/email/verify?token={raw_token}"
+    from hives.careers.subscriptions import send_html_email
+    sent = await send_html_email(
+        normalized,
+        "Verify your workBee account email",
+        f"Verify your email by visiting: {verify_url}",
+        f"<p>Verify your workBee account email by clicking <a href='{html.escape(verify_url, quote=True)}'>this link</a>.</p>",
+    )
+    return {
+        "ok": True,
+        "sent": sent,
+        "email": normalized,
+        "message": "Verification email sent." if sent else "Verification link generated (SMTP not configured).",
+    }
+
+
+@router.get("/email/verify", response_class=HTMLResponse)
+async def verify_email(token: str = Query(..., min_length=16, max_length=256)):
+    hashed = token_hash(token.strip())
+    async with connection() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                SELECT user_id, email
+                FROM career_email_tokens
+                WHERE token_hash = $1 AND purpose = 'verify_email' AND expires_at > now()
+                FOR UPDATE
+                """,
+                hashed,
+            )
+            if not row:
+                raise HTTPException(400, "Invalid or expired verification link.")
+            await conn.execute(
+                "UPDATE career_accounts SET email = $2, email_verified = true WHERE id = $1",
+                row["user_id"],
+                row["email"],
+            )
+            await conn.execute("DELETE FROM career_email_tokens WHERE token_hash = $1", hashed)
+
+    safe_email = html.escape(row["email"])
+    return HTMLResponse(
+        f"<!doctype html><html><head><meta charset='utf-8'><title>Email Verified - workBee</title></head>"
+        f"<body style='font-family:system-ui,sans-serif;max-width:520px;margin:4rem auto;padding:1.5rem;'>"
+        f"<h1>Email verified</h1>"
+        f"<p><strong>{safe_email}</strong> is now verified for your workBee account.</p>"
+        f"<p><a href='/account'>Return to My account</a></p></body></html>"
+    )
+
+
+@router.post("/password/request-reset")
+async def request_password_reset(data: PasswordResetRequest, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    normalized = data.email.strip().lower()
+    if not EMAIL_ADDR_RE.match(normalized):
+        raise HTTPException(422, "Please enter a valid email address.", headers=PRIVATE)
+
+    raw_token = secrets.token_urlsafe(32)
+    hashed = token_hash(raw_token)
+    sent = False
+    async with connection() as conn:
+        account = await conn.fetchrow(
+            "SELECT id, email FROM career_accounts WHERE email = $1 AND email_verified = true",
+            normalized,
+        )
+        if account:
+            await conn.execute("DELETE FROM career_email_tokens WHERE user_id = $1 AND purpose = 'reset_password'", account["id"])
+            await conn.execute(
+                """
+                INSERT INTO career_email_tokens (token_hash, user_id, purpose, email, expires_at)
+                VALUES ($1, $2, 'reset_password', $3, now() + interval '1 hour')
+                """,
+                hashed,
+                account["id"],
+                normalized,
+            )
+
+    if account:
+        root = (os.getenv("WORKBEE_PUBLIC_URL") or str(request.base_url)).rstrip("/")
+        reset_url = f"{root}/account?reset_token={raw_token}"
+        from hives.careers.subscriptions import send_html_email
+        sent = await send_html_email(
+            normalized,
+            "Reset your workBee password",
+            f"Reset your password using this token or link (valid 1 hour): {reset_url}",
+            f"<p>Reset your workBee password (valid 1 hour): <a href='{html.escape(reset_url, quote=True)}'>Reset Password</a></p>",
+        )
+
+    return {
+        "ok": True,
+        "sent": sent,
+        "message": "If a verified account exists for that email, a reset link has been sent.",
+    }
+
+
+@router.post("/password/reset")
+async def confirm_password_reset(data: PasswordResetConfirm, request: Request, response: Response):
+    same_origin(request)
+    response.headers.update(PRIVATE)
+    hashed = token_hash(data.token.strip())
+    new_hash = await run_in_threadpool(hash_password, data.new_password.get_secret_value())
+    async with connection() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                SELECT user_id
+                FROM career_email_tokens
+                WHERE token_hash = $1 AND purpose = 'reset_password' AND expires_at > now()
+                FOR UPDATE
+                """,
+                hashed,
+            )
+            if not row:
+                raise HTTPException(400, "Invalid or expired password reset token.", headers=PRIVATE)
+            await conn.execute("UPDATE career_accounts SET password_hash = $2 WHERE id = $1", row["user_id"], new_hash)
+            await conn.execute("DELETE FROM career_sessions WHERE user_id = $1", row["user_id"])
+            await conn.execute("DELETE FROM career_email_tokens WHERE token_hash = $1", hashed)
+    return {"ok": True, "message": "Password updated. Please sign in with your new password."}
