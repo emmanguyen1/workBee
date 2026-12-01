@@ -1,0 +1,191 @@
+# Public board identifiers, not API credentials. Add employers here.
+employers:
+  - name: SimplifyJobs / Pitt CSC
+    source: simplify
+    board: summer2027
+  - name: Figma
+    source: greenhouse
+    board: figma
+  - name: Palantir
+    source: lever
+    board: palantir
+  - name: Notion
+    source: ashby
+    board: notion
+  - name: SpaceX
+    source: greenhouse
+    board: spacex
+  - name: Stripe
+    source: greenhouse
+    board: stripe
+  - name: Databricks
+    source: greenhouse
+    board: databricks
+  - name: Duolingo
+    source: greenhouse
+    board: duolingo
+  - name: Robinhood
+    source: greenhouse
+    board: robinhood
+  - name: SoFi
+    source: greenhouse
+    board: sofi
+  - name: Cloudflare
+    source: greenhouse
+    board: cloudflare
+  - name: MongoDB
+    source: greenhouse
+    board: mongodb
+  - name: Toast
+    source: greenhouse
+    board: toast
+  - name: Reddit
+    source: greenhouse
+    board: reddit
+  - name: Discord
+    source: greenhouse
+    board: discord
+  - name: GiveWell
+    source: greenhouse
+    board: givewell
+  - name: Flatiron Health
+    source: greenhouse
+    board: flatironhealth
+  - name: Zoox
+    source: lever
+    board: zoox
+  - name: Ramp
+    source: ashby
+    board: ramp
+  - name: Anthropic
+    source: greenhouse
+    board: anthropic
+  - name: Ai2 (Allen Institute for AI)
+    source: greenhouse
+    board: thealleninstitute
+  - name: Recursion
+    source: greenhouse
+    board: recursionpharmaceuticals
+  - name: Klaviyo
+    source: greenhouse
+    board: klaviyo
+  - name: Oscar Health
+    source: greenhouse
+    board: oscar
+  - name: Commure
+    source: ashby
+    board: Commure
+  - name: Included Health
+    source: lever
+    board: includedhealth
+  - name: Carta
+    source: greenhouse
+    board: carta
+  - name: Gusto
+    source: greenhouse
+    board: gusto
+  - name: Brex
+    source: greenhouse
+    board: brex
+  - name: Flexport
+    source: greenhouse
+    board: flexport
+  - name: Rocket Lab
+    source: greenhouse
+    board: rocketlab
+  - name: Astranis
+    source: greenhouse
+    board: astranis
+  - name: Chan Zuckerberg Initiative
+    source: greenhouse
+    board: chanzuckerberginitiative
+  - name: Lila Sciences
+    source: greenhouse
+    board: lilasciences
+  - name: American Public Health Association
+    source: greenhouse
+    board: americanpublichealthassociation
+  - name: ACLU
+    source: greenhouse
+    board: aclu
+  - name: ACLU
+    source: greenhouse
+    board: acluinternships
+  - name: Human Rights Watch
+    source: greenhouse
+    board: humanrightswatch
+  - name: Vera Institute of Justice
+    source: greenhouse
+    board: verainstituteofjustice
+  - name: Achievement First
+    source: greenhouse
+    board: achievementfirst
+  - name: AlphaSights
+    source: greenhouse
+    board: alphasights
+  - name: Bedrock Robotics
+    source: ashby
+    board: bedrock-robotics
+  - name: Skydio
+    source: ashby
+    board: skydio
+  - name: DV Trading
+    source: greenhouse
+    board: dvtrading
+  - name: Graphcore
+    source: greenhouse
+    board: graphcore-early-careers
+  - name: Virtu Financial
+    source: greenhouse
+    board: virtu
+  - name: Verkada
+    source: greenhouse
+    board: verkada
+  - name: Toyota Research Institute
+    source: lever
+    board: tri
+  - name: Akuna Capital
+    source: greenhouse
+    board: akunacapitaloci
+  - name: CesiumAstro
+    source: lever
+    board: CesiumAstro
+  - name: Muon Space
+    source: greenhouse
+    board: muonspace
+  - name: Sigma Computing
+    source: greenhouse
+    board: sigmacomputing
+  - name: Scale AI
+    source: greenhouse
+    board: scaleai
+  - name: Coinbase
+    source: greenhouse
+    board: coinbase
+  - name: Samsara
+    source: greenhouse
+    board: samsara
+  - name: Roblox
+    source: greenhouse
+    board: roblox
+  - name: OpenAI
+    source: greenhouse
+    board: openai
+  - name: Anduril Industries
+    source: greenhouse
+    board: andurilindustries
+  - name: Varda Space
+    source: greenhouse
+    board: vardaspaceindustries
+  - name: Hugging Face
+    source: greenhouse
+    board: huggingface
+  - name: Harvard University
+    source: workday
+    board: harvard:wd1:HarvardCareers
+  - name: Mayo Clinic
+    source: workday
+    board: mayoclinic:wd5:MayoClinicCareers
+  - name: NVIDIA
+    source: workday
+    board: nvidia:wd5:NVIDIAExternalCareerSite
