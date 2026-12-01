@@ -364,3 +364,15 @@ test('practice studio inline simulation viewer and launch action are properly wi
   assert.ok(pracHtml.includes('id="simulation-reset-btn"'), 'simulation reset button');
   assert.ok(pracHtml.includes('id="launch-custom-interview"'), 'launch interview button');
 });
+
+test('account email verification, reset forms, sandbox history, and source health UI exist', async () => {
+  const accHtml = await fs.readFile(new URL('../hives/careers/account.html', import.meta.url), 'utf8');
+  const sandboxHtml = await fs.readFile(new URL('../hives/careers/sandbox.html', import.meta.url), 'utf8');
+  const pageHtml = await fs.readFile(new URL('../hives/careers/page.html', import.meta.url), 'utf8');
+  assert.ok(accHtml.includes('id="forgot-password-toggle"'), 'forgot password toggle');
+  assert.ok(accHtml.includes('id="password-reset-request-form"'), 'password reset request form');
+  assert.ok(accHtml.includes('id="password-reset-confirm-form"'), 'password reset confirm form');
+  assert.ok(accHtml.includes('id="verify-email-form"'), 'email verification form');
+  assert.ok(sandboxHtml.includes('id="sandbox-history-panel"'), 'sandbox history panel');
+  assert.ok(pageHtml.includes('id="sources-health-summary"'), 'sources health summary');
+});

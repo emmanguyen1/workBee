@@ -1,0 +1,20 @@
+name: Weekly Drop Alert Digest
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+jobs:
+  send-digest:
+    runs-on: ubuntu-latest
+    if: vars.WORKBEE_URL != ''
+    steps:
+      - name: Trigger weekly drop alert digest
+        env:
+          WORKBEE_URL: ${{ vars.WORKBEE_URL }}
+          WORKBEE_DIGEST_SECRET: ${{ secrets.WORKBEE_DIGEST_SECRET }}
+        run: |
+          curl --fail --silent --show-error -X POST \
+            -H "X-Workbee-Cron-Secret: ${WORKBEE_DIGEST_SECRET}" \
+            "${WORKBEE_URL%/}/api/careers/subscribe/send"
