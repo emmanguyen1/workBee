@@ -904,6 +904,36 @@ const SANDBOX_CHALLENGES = [
         ['UC Berkeley', '6', '83.3%']
       ]
     }
+  },
+  {
+    id: 'sql-funnel',
+    track: 'sql',
+    trackLabel: 'SQL: Onboarding Funnel',
+    title: 'Product Onboarding Funnel',
+    company: 'Figma & Notion',
+    difficulty: 'Easy',
+    desc: 'Write a SQL query returning each funnel stage and distinct user count, ordered by users descending.',
+    schema: 'funnel_events (id INT, user_id INT, stage VARCHAR)',
+    starterCode: 'SELECT stage,\n       COUNT(DISTINCT user_id) AS users\nFROM funnel_events\nGROUP BY stage\nORDER BY users DESC;',
+    hints: [
+      'Hint 1: Use COUNT(DISTINCT user_id) to avoid double-counting repeat events.',
+      'Hint 2: Group by stage and sort by users DESC.'
+    ]
+  },
+  {
+    id: 'algo-dedup',
+    track: 'algo',
+    trackLabel: 'Python: Log Event Deduplicator',
+    title: 'Log Event Deduplicator',
+    company: 'Databricks & Palantir',
+    difficulty: 'Easy',
+    desc: 'Implement deduplicate_events(events) to skip items without a non-empty event_id and keep only the first occurrence of each event_id in order.',
+    schema: 'Input: list[dict] (each may have "event_id")\nOutput: list[dict]',
+    starterCode: 'def deduplicate_events(events: list[dict]) -> list[dict]:\n    seen = set()\n    result = []\n    for ev in events:\n        eid = ev.get("event_id")\n        if not eid or eid in seen:\n            continue\n        seen.add(eid)\n        result.append(ev)\n    return result',
+    hints: [
+      'Hint 1: Maintain a set of seen event_ids.',
+      'Hint 2: Skip any dict where ev.get("event_id") is missing or empty.'
+    ]
   }
 ];
 

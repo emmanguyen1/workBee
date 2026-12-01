@@ -94,6 +94,36 @@ class SandboxTests(unittest.TestCase):
         self.assertFalse(res_bad.json()["passed"])
         self.assertIn("not allowed", res_bad.json()["error"])
 
+    def test_sql_funnel_and_algo_dedup(self):
+        sql = "SELECT stage, COUNT(DISTINCT user_id) AS users FROM funnel_events GROUP BY stage ORDER BY users DESC;"
+        res_sql = self.client.post(
+            "/api/careers/sandbox/run",
+            json={"challenge_id": "sql-funnel", "code": sql},
+            headers={"origin": "http://testserver"},
+        )
+        self.assertEqual(res_sql.status_code, 200)
+        self.assertTrue(res_sql.json()["passed"])
+        self.assertEqual(res_sql.json()["rows"][0], ["signup", "5"])
+
+        py_code = (
+            "def deduplicate_events(events):\n"
+            "    seen = set()\n"
+            "    out = []\n"
+            "    for ev in events:\n"
+            "        eid = ev.get('event_id')\n"
+            "        if eid and eid not in seen:\n"
+            "            seen.add(eid)\n"
+            "            out.append(ev)\n"
+            "    return out\n"
+        )
+        res_py = self.client.post(
+            "/api/careers/sandbox/run",
+            json={"challenge_id": "algo-dedup", "code": py_code},
+            headers={"origin": "http://testserver"},
+        )
+        self.assertEqual(res_py.status_code, 200)
+        self.assertTrue(res_py.json()["passed"])
+
     def test_unknown_challenge_returns_404(self):
         res = self.client.post(
             "/api/careers/sandbox/run",

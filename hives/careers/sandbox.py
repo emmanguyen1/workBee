@@ -96,6 +96,22 @@ def _seed_retention_db(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _seed_funnel_db(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+        CREATE TABLE funnel_events (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            stage TEXT NOT NULL
+        );
+        INSERT INTO funnel_events (id, user_id, stage) VALUES
+            (1, 101, 'signup'), (2, 101, 'profile'), (3, 101, 'applied'),
+            (4, 102, 'signup'), (5, 102, 'profile'),
+            (6, 103, 'signup'), (7, 103, 'profile'), (8, 103, 'applied'),
+            (9, 104, 'signup'),
+            (10, 105, 'signup'), (11, 105, 'profile'), (12, 105, 'applied');
+    """)
+
+
 SQL_CHALLENGES = {
     "sql-compensation": {
         "seed": _seed_compensation_db,
@@ -118,6 +134,15 @@ SQL_CHALLENGES = {
             "GROUP BY school "
             "HAVING COUNT(*) >= 2 "
             "ORDER BY return_rate_pct DESC"
+        ),
+    },
+    "sql-funnel": {
+        "seed": _seed_funnel_db,
+        "reference": (
+            "SELECT stage, COUNT(DISTINCT user_id) AS users "
+            "FROM funnel_events "
+            "GROUP BY stage "
+            "ORDER BY users DESC"
         ),
     },
 }
@@ -294,13 +319,102 @@ _run_tests()
         return {"ok": False, "passed": False, "error": "Could not parse test runner output.", "columns": [], "rows": []}
 
 
+def run_dedup_challenge(code: str) -> dict:
+    ast_err = _validate_python_ast(code)
+    if ast_err:
+        return {"ok": False, "passed": False, "error": ast_err, "columns": [], "rows": []}
+
+    harness = (
+        "import json\n"
+        + code
+        + "\n\n"
+        + """
+def _run_tests():
+    if 'deduplicate_events' not in globals():
+        print(json.dumps({"ok": False, "passed": False, "error": "Function deduplicate_events(events) is not defined.", "columns": [], "rows": []}))
+        return
+    sample = [
+        {"event_id": "e1", "type": "click"},
+        {"event_id": "", "type": "noise"},
+        {"event_id": "e2", "type": "view"},
+        {"event_id": "e1", "type": "click_dup"},
+        {"type": "missing_id"},
+        {"event_id": "e3", "type": "apply"},
+    ]
+    out = deduplicate_events(sample)
+    ids = [e.get("event_id") for e in out] if isinstance(out, list) else []
+    c1 = ids == ["e1", "e2", "e3"]
+    c2 = bool(out) and out[0].get("type") == "click"
+    c3 = deduplicate_events([]) == []
+    cases = [
+        ["Test 1: Order & Dedup", "6 raw events", "['e1', 'e2', 'e3']", str(ids), "PASS" if c1 else "FAIL"],
+        ["Test 2: Keep First Seen", "Duplicate e1", "type='click'", str(out[0].get("type") if out else None), "PASS" if c2 else "FAIL"],
+        ["Test 3: Empty Input", "[]", "[]", str(deduplicate_events([])), "PASS" if c3 else "FAIL"],
+    ]
+    passed = c1 and c2 and c3
+    print(json.dumps({
+        "ok": True,
+        "passed": passed,
+        "columns": ["Test Case", "Input", "Expected", "Actual", "Status"],
+        "rows": cases,
+        "message": "All 3 test cases passed." if passed else "One or more test cases failed."
+    }))
+
+_run_tests()
+"""
+    )
+
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", harness],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "passed": False, "error": "Execution timed out (2.5s limit).", "columns": [], "rows": []}
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    if proc.returncode != 0:
+        err = (proc.stderr or "Execution failed.").strip().splitlines()[-1]
+        return {"ok": False, "passed": False, "error": err, "columns": [], "rows": []}
+
+    try:
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        result["elapsed_ms"] = elapsed_ms
+        return result
+    except Exception:
+        return {"ok": False, "passed": False, "error": "Could not parse test runner output.", "columns": [], "rows": []}
+
+
 @router.post("/run")
 async def run_sandbox(data: SandboxRunRequest, request: Request):
     from hives.careers.accounts import same_origin
     same_origin(request)
     cid = data.challenge_id.strip()
     if cid in SQL_CHALLENGES:
-        return run_sql_challenge(cid, data.code)
-    if cid == "algo-ratelimiter":
-        return run_ratelimiter_challenge(data.code)
-    raise HTTPException(404, "Unknown sandbox challenge.")
+        result = run_sql_challenge(cid, data.code)
+    elif cid == "algo-ratelimiter":
+        result = run_ratelimiter_challenge(data.code)
+    elif cid == "algo-dedup":
+        result = run_dedup_challenge(data.code)
+    else:
+        raise HTTPException(404, "Unknown sandbox challenge.")
+
+    try:
+        from hives.careers.accounts import PracticeHistoryEntry, record_practice_history
+        await record_practice_history(
+            request,
+            PracticeHistoryEntry(
+                kind="sandbox",
+                job_id=cid,
+                title=cid,
+                company="workBee Sandbox",
+                score=100 if result.get("passed") else 0,
+                summary={"passed": bool(result.get("passed"))},
+            ),
+        )
+    except Exception:
+        pass
+    return result
