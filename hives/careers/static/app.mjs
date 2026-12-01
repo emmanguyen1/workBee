@@ -1304,6 +1304,18 @@ function setupPrepPage(){
     if(descEl&&item.notes)descEl.value=item.notes;
   });
   hydratePracticeHistory('prep-history-panel','prep-history-list','prep');
+  (async()=>{
+    try{
+      const res=await fetch('/api/account/session');
+      if(!res.ok)return;
+      const data=await res.json();
+      const skills=data?.profile?.skills;
+      const skillsEl=$('prep-skills-input');
+      if(skillsEl&&Array.isArray(skills)&&skills.length){
+        skillsEl.value=skills.map(s=>s.skill).filter(Boolean).join(', ');
+      }
+    }catch(_){}
+  })();
 
   genBtn.onclick=async()=>{
     const role=($('prep-role-input')?.value||'Software Engineer').trim();
@@ -1399,12 +1411,41 @@ function setupPrepPage(){
       };
     }
     const bulletsEl=$('prep-resume-bullets');
+    const finalBullets=pack?.resume_bullets||[
+      `Built and tested ${matched.slice(0,2).join(', ')||'core'} solutions tailored for ${role} at ${company}.`,
+      `Delivered measurable project improvements using ${userSkills.slice(0,2).join(', ')||'relevant tools'}.`
+    ];
     if(bulletsEl){
-      const bullets=pack?.resume_bullets||[
-        `Built and tested ${matched.slice(0,2).join(', ')||'core'} solutions tailored for ${role} at ${company}.`,
-        `Delivered measurable project improvements using ${userSkills.slice(0,2).join(', ')||'relevant tools'}.`
-      ];
-      bulletsEl.replaceChildren(...bullets.map(b=>make('li',b)));
+      bulletsEl.replaceChildren(...finalBullets.map(b=>make('li',b)));
+    }
+    const dlBtn=$('prep-download-sheet-btn');
+    if(dlBtn){
+      dlBtn.onclick=()=>{
+        const points=[...(pointsList?.querySelectorAll('li')||[])].map(li=>`- ${li.textContent}`);
+        const md=[
+          `# Prep Pack: ${role} at ${company}`,
+          '',
+          `ATS Match: ${scorePct}%`,
+          `Matched Skills: ${matched.join(', ') || 'None'}`,
+          `Missing Keywords: ${missing.join(', ') || 'None'}`,
+          '',
+          '## Strategic Interview Talking Points',
+          ...points,
+          '',
+          '## Tailored Resume Bullet Suggestions',
+          ...finalBullets.map(b=>`- ${b}`),
+          '',
+          '## Outreach Draft',
+          outreachText?.textContent||'',
+          '',
+        ].join('\n');
+        const blob=new Blob([md],{type:'text/markdown;charset=utf-8'});
+        const a=document.createElement('a');
+        a.href=URL.createObjectURL(blob);
+        a.download=`prep-${company.toLowerCase().replace(/[^a-z0-9]+/g,'-')}.md`;
+        a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      };
     }
     hydratePracticeHistory('prep-history-panel','prep-history-list','prep');
   };
