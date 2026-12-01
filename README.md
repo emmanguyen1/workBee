@@ -1,9 +1,20 @@
-# workBee 🐝
+# workBee
 
 Find current internships, jobs, research opportunities, and first-/second-year postings
 that fit your skills and goals.
 
 <img src="hives/careers/static/workbee-logo.png" alt="workBee professional bee" width="112">
+
+## Demo
+
+![workBee walkthrough](docs/workbee-demo.gif)
+
+1. **Explore Opportunities (`/`)**: Search across tech and non-tech industries, filter by field, workplace, sponsorship, and freshness, and use **1-Click Apply** with saved materials.
+2. **Mock Interview Studio (`/practice`)**: Practice industry-tailored behavioral, technical, and motivational interviews with STAR feedback.
+3. **Technical & SQL Sandbox (`/sandbox`)**: Solve SQL (SQLite) and Python algorithm challenges across software, analytics, healthcare, and finance tracks with live test execution.
+4. **Prep Pack & ATS Strategy (`/prep`)**: Compare your saved profile skills against any role, generate tailored resume bullets and outreach drafts, and download a Markdown study sheet.
+5. **Behavioral STAR Bank (`/behavioral`)**: Browse competency scenarios and launch directly into the Mock Interview Studio.
+6. **Account & Application Pipeline (`/account`)**: Manage your profile, saved apply materials, email verification/recovery, Kanban pipeline, and practice history.
 
 **Broader discovery development:** `feat/workbee-beyond-tech`, based on
 the existing `feat/hivepath-careers` development branch. This branch adds nontechnical
@@ -38,7 +49,9 @@ See [research and feature details](docs/workbee-expansion.md).
 - Sort by **Most relevant**, **Most recent**, **Closing soon**, or **Company A–Z**.
   Industry choices are alphabetical. Closing dates come only from explicit employer
   fields/posting text; missing dates sort last and past explicit deadlines are excluded.
-- Check source-feed availability; recognize employers through cached logos.
+- Check source-feed availability and per-board health (`GET /api/careers/sources/health`); recognize employers through cached logos.
+- Practice interviews, SQL/Python sandbox challenges, ATS prep packs, and behavioral STAR scenarios under **Practice with Bee**, with session history saved to your account.
+- Save reusable **Apply Materials** (name, email, phone, work authorization, portfolio URL, cover note) for **1-Click Auto-Apply** and track applications in a Kanban pipeline with `.ics` calendar sync and optional email follow-up reminders.
 
 ## Saved listings and source freshness
 
@@ -176,7 +189,6 @@ Profiles, notes and saved applications remain available. Resume collection when
 needed with `docker compose up -d careers-queen`. The web app does not need Redis.
 
 ## Future Improvements
-- Personal account saved and preferences
-- Verified university/hospital/Workday feeds with source-health reporting
-
-- Verified university/hospital/Workday feeds with source-health reporting
+- Personalized subscription digests across all saved search filters
+- Automated daily pipeline reminder and weekly digest scheduling in production
+- Live Postgres integration verification in CI (`CAREERS_DB_TEST=1`)
