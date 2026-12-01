@@ -409,7 +409,7 @@ async def save_application_details(job_id: str,data: ApplicationDetails,request:
 
 
 class PracticeHistoryEntry(BaseModel):
-    kind: Literal["interview", "prep"]
+    kind: Literal["interview", "prep", "sandbox"]
     job_id: str = Field(default="", max_length=200)
     title: str = Field(min_length=1, max_length=200)
     company: str = Field(min_length=1, max_length=120)
