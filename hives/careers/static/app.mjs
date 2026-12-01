@@ -694,7 +694,41 @@ async function hydratePipelineSelector(rowId,selectId,onSelect){
   }catch(_){}
 }
 
+async function hydratePracticeHistory(panelId,listId,filterKind){
+  const panel=document.getElementById(panelId),list=document.getElementById(listId);
+  if(!panel||!list)return;
+  try{
+    const res=await fetch('/api/account/practice-history');
+    if(!res.ok)return;
+    const data=await res.json();
+    const items=(data.items||[]).filter(i=>!filterKind||i.kind===filterKind);
+    if(!items.length)return;
+    list.replaceChildren();
+    items.slice(0,8).forEach(item=>{
+      const row=make('div',undefined,'notice');
+      row.style.display='flex';
+      row.style.justifyContent='space-between';
+      row.style.alignItems='center';
+      row.style.marginTop='.5rem';
+      const left=make('div');
+      left.append(make('strong',`${item.company||'Employer'} — ${item.title||'Role'}`));
+      const metaParts=[];
+      if(item.industry)metaParts.push(item.industry);
+      if(item.created_at)metaParts.push(relativeTime(item.created_at));
+      if(metaParts.length)left.append(make('small',' · '+metaParts.join(' · '),'muted'));
+      row.append(left);
+      if(typeof item.score==='number'){
+        const badge=make('span',`${item.score}%`,'prep-badge '+(item.score>=70?'pass':''));
+        row.append(badge);
+      }
+      list.append(row);
+    });
+    panel.classList.remove('hidden');
+  }catch(_){}
+}
+
 if(isPracticePage){
+  hydratePracticeHistory('practice-history-panel','practice-history-list','interview');
   hydratePipelineSelector('practice-pipeline-row','practice-pipeline-select',item=>{
     const roleEl=$('practice-role-title'),compEl=$('practice-company-name');
     if(roleEl&&item.title)roleEl.value=item.title;
@@ -759,7 +793,19 @@ const sourcesDialog=$('sources-dialog');
 if(sourcesDialog){
   sourcesDialog.addEventListener('click',event=>{if(event.target===sourcesDialog){const rect=sourcesDialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)sourcesDialog.close()}});
 }
-if($('open-sources-dialog')&&sourcesDialog)$('open-sources-dialog').onclick=()=>sourcesDialog.showModal();
+if($('open-sources-dialog')&&sourcesDialog)$('open-sources-dialog').onclick=async()=>{
+  sourcesDialog.showModal();
+  const sumEl=document.getElementById('sources-health-summary');
+  if(!sumEl)return;
+  try{
+    const res=await fetch('/api/careers/sources/health');
+    if(!res.ok)return;
+    const data=await res.json();
+    const s=data.summary||{};
+    sumEl.textContent=`Feed health (${data.total||0} configured): ${s.healthy||0} healthy, ${s.stale||0} stale, ${s.failing||0} failing, ${s.uninitialized||0} uninitialized.`;
+    sumEl.classList.remove('hidden');
+  }catch(_){}
+};
 if($('close-sources-dialog')&&sourcesDialog)$('close-sources-dialog').onclick=()=>sourcesDialog.close();
 
 const subscribeForm=$('subscribe-form');
@@ -1175,20 +1221,40 @@ function setupPrepPage(){
     if(compEl&&item.company)compEl.value=item.company;
     if(descEl&&item.notes)descEl.value=item.notes;
   });
+  hydratePracticeHistory('prep-history-panel','prep-history-list','prep');
 
-  genBtn.onclick=()=>{
+  genBtn.onclick=async()=>{
     const role=($('prep-role-input')?.value||'Software Engineer').trim();
     const company=($('prep-company-input')?.value||'Target Company').trim();
+    const desc=($('prep-desc-input')?.value||'').trim();
     const skillsStr=$('prep-skills-input')?.value||'';
     const userSkills=skillsStr.split(/[,\n]/).map(s=>s.trim()).filter(Boolean);
+
+    genBtn.disabled=true;
+    let pack=null;
+    try{
+      const res=await fetch('/api/bee/prep/custom',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({title:role,company,description:desc,skills:userSkills})
+      });
+      if(res.ok)pack=await res.json();
+    }catch(_){}
+    finally{genBtn.disabled=false;}
 
     const resultsDashboard=$('prep-results-dashboard');
     if(resultsDashboard)resultsDashboard.classList.remove('hidden');
 
-    const targetKeywords=['Python','SQL','FastAPI','REST APIs','Docker','System Design','Git','Cloud Services','CI/CD','Data Pipelines'];
-    const matched=targetKeywords.filter(k=>userSkills.some(s=>s.toLowerCase().includes(k.toLowerCase())));
-    const missing=targetKeywords.filter(k=>!matched.includes(k));
-    const scorePct=Math.round((matched.length/Math.max(1,targetKeywords.length))*100);
+    const fallbackKeywords=['Python','SQL','FastAPI','REST APIs','Docker','System Design','Git','Cloud Services','CI/CD','Data Pipelines'];
+    const matched=pack?.matched_keywords?.length||pack?.missing_keywords?.length
+      ? (pack.matched_keywords||[])
+      : fallbackKeywords.filter(k=>userSkills.some(s=>s.toLowerCase().includes(k.toLowerCase())));
+    const missing=pack?.matched_keywords?.length||pack?.missing_keywords?.length
+      ? (pack.missing_keywords||[])
+      : fallbackKeywords.filter(k=>!matched.includes(k));
+    const scorePct=typeof pack?.match_score==='number'
+      ? pack.match_score
+      : Math.round((matched.length/Math.max(1,fallbackKeywords.length))*100);
 
     const scoreBadge=$('prep-score-badge');
     if(scoreBadge){
@@ -1209,22 +1275,35 @@ function setupPrepPage(){
 
     const pointsList=$('prep-talking-points');
     if(pointsList){
-      pointsList.replaceChildren(
-        make('li','Highlight production experience with '+matched.slice(0,3).join(', ')+' and quantitative outcomes delivered.'),
-        make('li','Proactively address how you are expanding knowledge in '+missing.slice(0,2).join(' and ')+' through real hands-on projects.'),
-        make('li','Demonstrate familiarity with '+company+'\'s architecture and mission by framing your STAR examples around their core business challenges.')
-      );
+      const strengths=pack?.ats_strategy?.strengths||[];
+      const advice=pack?.ats_strategy?.gap_advice||[];
+      if(strengths.length||advice.length){
+        pointsList.replaceChildren(
+          ...strengths.slice(0,2).map(s=>make('li',s)),
+          ...advice.slice(0,2).map(a=>make('li',a))
+        );
+      }else{
+        pointsList.replaceChildren(
+          make('li','Highlight production experience with '+matched.slice(0,3).join(', ')+' and quantitative outcomes delivered.'),
+          make('li','Proactively address how you are expanding knowledge in '+missing.slice(0,2).join(' and ')+' through real hands-on projects.'),
+          make('li','Demonstrate familiarity with '+company+'\'s architecture and mission by framing your STAR examples around their core business challenges.')
+        );
+      }
     }
 
     const outreachText=$('prep-outreach-text');
     if(outreachText){
-      outreachText.textContent=
-        'Hi [Team Lead / Engineering Manager],\n\n' +
-        'I noticed your team at ' + company + ' is hiring for a ' + role + '. ' +
-        'With hands-on background in ' + matched.slice(0,3).join(', ') + ', ' +
-        'I recently built scalable backend systems that improved reliability by 25%. ' +
-        'I admire ' + company + '\'s focus on high-scale infrastructure and would love to learn more about the team\'s upcoming roadmap.\n\n' +
-        'Best regards,\n[Your Name]';
+      if(pack?.outreach?.message){
+        outreachText.textContent=(pack.outreach.subject?`Subject: ${pack.outreach.subject}\n\n`:'')+pack.outreach.message;
+      }else{
+        outreachText.textContent=
+          'Hi [Team Lead / Engineering Manager],\n\n' +
+          'I noticed your team at ' + company + ' is hiring for a ' + role + '. ' +
+          'With hands-on background in ' + matched.slice(0,3).join(', ') + ', ' +
+          'I recently built scalable backend systems that improved reliability by 25%. ' +
+          'I admire ' + company + '\'s focus on high-scale infrastructure and would love to learn more about the team\'s upcoming roadmap.\n\n' +
+          'Best regards,\n[Your Name]';
+      }
     }
 
     const copyBtn=$('prep-copy-outreach-btn');
@@ -1237,6 +1316,7 @@ function setupPrepPage(){
         }catch{}
       };
     }
+    hydratePracticeHistory('prep-history-panel','prep-history-list','prep');
   };
 }
 

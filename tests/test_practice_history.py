@@ -71,6 +71,25 @@ class PracticeHistoryTests(unittest.TestCase):
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0]["company"], "Stripe")
 
+    def test_custom_prep_pack_endpoint(self):
+        with patch("hives.careers.bee.enabled", return_value=False):
+            res = self.client.post(
+                "/api/bee/prep/custom",
+                json={
+                    "title": "Backend Intern",
+                    "company": "Stripe",
+                    "description": "Looking for Python, SQL, and Docker experience.",
+                    "skills": ["Python", "SQL"],
+                },
+                headers={"origin": "http://testserver"},
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["company"], "Stripe")
+        self.assertIn("ats_strategy", body)
+        self.assertIn("outreach", body)
+        self.assertIn("Python", body["matched_keywords"])
+
 
 if __name__ == "__main__":
     unittest.main()
