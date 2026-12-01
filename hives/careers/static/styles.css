@@ -2759,6 +2759,7 @@ footer {
 }
 
 .auth-input-group input {
+  box-sizing: border-box;
   width: 100%;
   padding: 11px 14px;
   border-radius: 10px;
@@ -2766,6 +2767,19 @@ footer {
   font-size: 14.5px;
   background: #ffffff;
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.auth-helper-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: -4px;
+}
+
+@media (max-width: 600px) {
+  .auth-card-clean {
+    padding: 24px 18px;
+  }
 }
 
 .auth-input-group input:focus {
@@ -3785,16 +3799,30 @@ footer {
   margin: 12px 0;
 }
 
+.tracker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.category-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .kanban-board {
   margin-top: 18px;
 }
 
 .kanban-columns {
   display: grid;
-  grid-template-columns: repeat(4, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 14px;
   align-items: start;
-  overflow-x: auto;
   padding-bottom: 12px;
 }
 
