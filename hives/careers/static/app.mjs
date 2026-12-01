@@ -667,7 +667,39 @@ function setupPracticeCustomizer(){
 }
 setupPracticeCustomizer();
 
+async function hydratePipelineSelector(rowId,selectId,onSelect){
+  const row=document.getElementById(rowId),sel=document.getElementById(selectId);
+  if(!row||!sel)return;
+  try{
+    const res=await fetch('/api/account/applications');
+    if(!res.ok)return;
+    const data=await res.json();
+    const items=(data.items||[]).filter(i=>i&&i.title);
+    if(!items.length)return;
+    sel.replaceChildren();
+    const defOpt=make('option','Select a saved opportunity from your pipeline…');
+    defOpt.value='';
+    sel.append(defOpt);
+    items.forEach((item,idx)=>{
+      const opt=make('option',`${item.company||'Employer'} — ${item.title} (${item.status||'saved'})`);
+      opt.value=String(idx);
+      sel.append(opt);
+    });
+    row.classList.remove('hidden');
+    sel.onchange=()=>{
+      if(sel.value==='')return;
+      const chosen=items[Number(sel.value)];
+      if(chosen)onSelect(chosen);
+    };
+  }catch(_){}
+}
+
 if(isPracticePage){
+  hydratePipelineSelector('practice-pipeline-row','practice-pipeline-select',item=>{
+    const roleEl=$('practice-role-title'),compEl=$('practice-company-name');
+    if(roleEl&&item.title)roleEl.value=item.title;
+    if(compEl&&item.company)compEl.value=item.company;
+  });
   const searchParams=new URLSearchParams(window.location.search);
   const requestedMode=searchParams.get('mode');
   const promptParam=searchParams.get('prompt')||searchParams.get('question');
@@ -1136,6 +1168,13 @@ function setupSandboxPage(){
 function setupPrepPage(){
   const genBtn=$('prep-generate-btn');
   if(!genBtn)return;
+
+  hydratePipelineSelector('prep-pipeline-row','prep-pipeline-select',item=>{
+    const roleEl=$('prep-role-input'),compEl=$('prep-company-input'),descEl=$('prep-desc-input');
+    if(roleEl&&item.title)roleEl.value=item.title;
+    if(compEl&&item.company)compEl.value=item.company;
+    if(descEl&&item.notes)descEl.value=item.notes;
+  });
 
   genBtn.onclick=()=>{
     const role=($('prep-role-input')?.value||'Software Engineer').trim();
