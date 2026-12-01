@@ -1,6 +1,6 @@
 """Subscription and drop alert digest engine for workBee."""
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 import hashlib
 import hmac
@@ -310,3 +310,102 @@ async def send_weekly_digest(request: Request):
             failed += 1
 
     return {"ok": True, "configured": True, "sent": sent, "failed": failed}
+
+
+def collect_due_followups(account_rows: list[dict], today: date | None = None, window_days: int = 3) -> list[dict]:
+    """Return verified-email reminder payloads for applications with follow-up dates due within window_days."""
+    ref_day = today or datetime.now(timezone.utc).date()
+    cutoff = ref_day + timedelta(days=window_days)
+    reminders = []
+    for row in account_rows:
+        email = (row.get("email") or "").strip().lower()
+        if not email:
+            continue
+        apps = row.get("applications")
+        if isinstance(apps, str):
+            apps = json.loads(apps)
+        details = row.get("application_details")
+        if isinstance(details, str):
+            details = json.loads(details)
+        if not isinstance(apps, dict) or not isinstance(details, dict):
+            continue
+        due_items = []
+        for job_id, d in details.items():
+            if not isinstance(d, dict):
+                continue
+            status = str(apps.get(job_id) or "")
+            if status in {"rejected", "dismissed"}:
+                continue
+            raw_date = d.get("follow_up")
+            if not raw_date:
+                continue
+            try:
+                fu_date = date.fromisoformat(str(raw_date)[:10])
+            except ValueError:
+                continue
+            if ref_day <= fu_date <= cutoff:
+                custom = d.get("custom_job") or {}
+                due_items.append({
+                    "job_id": job_id,
+                    "title": custom.get("title") or job_id,
+                    "company": custom.get("company") or "Tracked Employer",
+                    "follow_up": fu_date.isoformat(),
+                    "next_action": d.get("next_action") or "Review application status",
+                })
+        if due_items:
+            due_items.sort(key=lambda x: x["follow_up"])
+            reminders.append({"email": email, "items": due_items})
+    return reminders
+
+
+def render_followup_reminder_email(items: list[dict]) -> tuple[str, str, str]:
+    subject = f"workBee Pipeline Reminder: {len(items)} upcoming follow-up(s)"
+    text_lines = [subject, "=" * len(subject), ""]
+    html_items = []
+    for item in items:
+        text_lines.append(f"- {item['follow_up']}: {item['company']} - {item['title']} ({item['next_action']})")
+        html_items.append(
+            f"<li style='margin-bottom:8px;'><strong>{html.escape(item['follow_up'])}</strong>: "
+            f"{html.escape(item['company'])} &mdash; {html.escape(item['title'])} "
+            f"<span style='color:#475569;'>({html.escape(item['next_action'])})</span></li>"
+        )
+    html_body = (
+        f"<div style='font-family:system-ui,sans-serif;max-width:600px;margin:0 auto;color:#0F172A;'>"
+        f"<h2>Upcoming Application Follow-Ups</h2>"
+        f"<ul style='padding-left:20px;'>{''.join(html_items)}</ul>"
+        f"<p><a href='/account#pipeline'>Open your Application Pipeline</a></p></div>"
+    )
+    return subject, "\n".join(text_lines), html_body
+
+
+@router.post("/api/careers/reminders/send")
+async def send_followup_reminders(request: Request):
+    """Send pipeline follow-up reminders to accounts with verified email addresses."""
+    cron_secret = (os.getenv("WORKBEE_DIGEST_SECRET") or "").strip()
+    provided = (request.headers.get("x-workbee-cron-secret") or "").strip()
+    if cron_secret:
+        if not hmac.compare_digest(cron_secret, provided):
+            raise HTTPException(403, "Invalid reminder trigger secret.")
+    else:
+        from hives.careers.accounts import same_origin
+        same_origin(request)
+
+    if not _smtp_config():
+        return {"ok": False, "configured": False, "sent": 0, "failed": 0, "reason": "SMTP is not configured (set WORKBEE_SMTP_HOST)."}
+
+    async with connection() as conn:
+        rows = await conn.fetch(
+            "SELECT email, applications, application_details FROM career_accounts WHERE email_verified = true AND email IS NOT NULL"
+        )
+
+    due = collect_due_followups([dict(r) for r in rows])
+    sent = 0
+    failed = 0
+    for entry in due:
+        subject, text_body, html_body = render_followup_reminder_email(entry["items"])
+        try:
+            if await send_html_email(entry["email"], subject, text_body, html_body):
+                sent += 1
+        except Exception:
+            failed += 1
+    return {"ok": True, "configured": True, "sent": sent, "failed": failed, "accounts_due": len(due)}

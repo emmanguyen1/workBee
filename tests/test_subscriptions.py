@@ -1,5 +1,5 @@
 """Tests for workBee email subscription and drop alert digest engine."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 import unittest
 from unittest.mock import patch, AsyncMock
@@ -12,6 +12,8 @@ from hives.careers.subscriptions import (
     SubscribeRequest,
     unsubscribe_token,
     render_digest_email,
+    collect_due_followups,
+    render_followup_reminder_email,
 )
 from fastapi import HTTPException
 
@@ -130,6 +132,46 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(body["ok"])
             self.assertEqual(body["sent"], 2)
             self.assertEqual(mock_send.call_count, 2)
+
+    def test_collect_due_followups_and_send_reminders(self):
+        today = datetime.now(timezone.utc).date()
+        due_day = (today + timedelta(days=2)).isoformat()
+        far_day = (today + timedelta(days=10)).isoformat()
+        rows = [
+            {
+                "email": "emma@usf.edu",
+                "applications": {"custom:1": "applied", "custom:2": "rejected", "custom:3": "saved"},
+                "application_details": {
+                    "custom:1": {"follow_up": due_day, "next_action": "Email recruiter", "custom_job": {"company": "Stripe", "title": "SWE Intern"}},
+                    "custom:2": {"follow_up": due_day, "next_action": "Skip rejected"},
+                    "custom:3": {"follow_up": far_day, "next_action": "Too far"},
+                },
+            }
+        ]
+        due = collect_due_followups(rows, today=today, window_days=3)
+        self.assertEqual(len(due), 1)
+        self.assertEqual(len(due[0]["items"]), 1)
+        self.assertEqual(due[0]["items"][0]["company"], "Stripe")
+
+        subj, text_body, html_body = render_followup_reminder_email(due[0]["items"])
+        self.assertIn("1 upcoming follow-up", subj)
+        self.assertIn("Email recruiter", text_body)
+        self.assertIn("Stripe", html_body)
+
+        mock_conn = AsyncMock()
+        mock_conn.fetch = AsyncMock(return_value=rows)
+        client = TestClient(app)
+        with (
+            patch.dict(os.environ, {"WORKBEE_SMTP_HOST": "smtp.example.com"}, clear=False),
+            patch("hives.careers.subscriptions.connection") as mock_ctx,
+            patch("hives.careers.subscriptions.send_html_email", AsyncMock(return_value=True)) as mock_send,
+        ):
+            mock_ctx.return_value.__aenter__.return_value = mock_conn
+            mock_ctx.return_value.__aexit__.return_value = None
+            res = client.post("/api/careers/reminders/send", headers={"origin": "http://testserver"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["sent"], 1)
+            mock_send.assert_called_once()
 
 
 if __name__ == "__main__":
