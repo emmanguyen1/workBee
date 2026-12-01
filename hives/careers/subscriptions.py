@@ -1,16 +1,51 @@
 """Subscription and drop alert digest engine for workBee."""
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from email.message import EmailMessage
+import hashlib
+import hmac
+import html
 import json
+import os
 import re
+import smtplib
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from urllib.parse import urlencode
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from core import db
 
 router = APIRouter()
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+
+
+def _signing_secret() -> bytes:
+    secret = (
+        os.getenv("WORKBEE_SUBSCRIPTION_SECRET")
+        or os.getenv("CAREERS_SESSION_SECRET")
+        or os.getenv("SESSION_SECRET")
+        or "workbee-dev-subscription-secret"
+    )
+    return secret.encode("utf-8")
+
+
+def unsubscribe_token(email: str) -> str:
+    normalized = email.strip().lower().encode("utf-8")
+    return hmac.new(_signing_secret(), normalized, hashlib.sha256).hexdigest()[:32]
+
+
+def verify_unsubscribe_token(email: str, token: str) -> bool:
+    expected = unsubscribe_token(email)
+    return hmac.compare_digest(expected, (token or "").strip())
+
+
+def build_unsubscribe_url(email: str, base_url: str | None = None) -> str:
+    root = (base_url or os.getenv("WORKBEE_PUBLIC_URL") or "http://localhost:8001").rstrip("/")
+    qs = urlencode({"email": email.strip().lower(), "token": unsubscribe_token(email)})
+    return f"{root}/api/careers/subscribe/unsubscribe?{qs}"
 
 
 async def initialize(conn) -> None:
@@ -71,8 +106,31 @@ async def subscribe(req: SubscribeRequest):
     return {
         "ok": True,
         "email": email,
-        "message": "Subscribed! You will receive weekly verified drop alerts for newly posted opportunities."
+        "message": "Subscribed! You will receive weekly verified drop alerts for newly posted opportunities.",
+        "unsubscribe_url": build_unsubscribe_url(email),
     }
+
+
+@router.get("/api/careers/subscribe/unsubscribe", response_class=HTMLResponse)
+async def unsubscribe(email: str = Query(...), token: str = Query(...)):
+    normalized = email.strip().lower()
+    if not EMAIL_REGEX.match(normalized) or not verify_unsubscribe_token(normalized, token):
+        raise HTTPException(400, "Invalid or expired unsubscribe link.")
+
+    async with connection() as conn:
+        await conn.execute(
+            "UPDATE career_subscriptions SET active = false, updated_at = now() WHERE email = $1",
+            normalized,
+        )
+
+    safe_email = html.escape(normalized)
+    return HTMLResponse(
+        f"<!doctype html><html><head><meta charset='utf-8'><title>Unsubscribed - workBee</title></head>"
+        f"<body style='font-family:system-ui,sans-serif;max-width:520px;margin:4rem auto;padding:1.5rem;'>"
+        f"<h1>You are unsubscribed</h1>"
+        f"<p><strong>{safe_email}</strong> will no longer receive workBee weekly drop alerts.</p>"
+        f"<p><a href='/'>Return to workBee</a></p></body></html>"
+    )
 
 
 @router.get("/api/careers/subscribe/preview")
@@ -115,3 +173,131 @@ async def digest_preview():
         "total_active_drops": len(verified_drops),
         "featured_drops": verified_drops
     }
+
+
+def render_digest_email(digest: dict, unsub_url: str) -> tuple[str, str, str]:
+    drops = digest.get("featured_drops") or []
+    subject = f"{digest.get('digest_title', 'workBee Weekly Drop Alert')} ({len(drops)} opportunities)"
+
+    text_lines = [subject, "=" * len(subject), ""]
+    html_items = []
+    for d in drops:
+        title = str(d.get("title") or "Opportunity")
+        company = str(d.get("company") or "Employer")
+        location = str(d.get("location") or "Unspecified")
+        url = str(d.get("apply_url") or "")
+        badge = " [NEW]" if d.get("is_fresh") else ""
+        text_lines.append(f"- {company}: {title} ({location}){badge}")
+        if url:
+            text_lines.append(f"  Apply: {url}")
+        link_html = (
+            f"<a href='{html.escape(url, quote=True)}' style='color:#92400E;font-weight:600;'>Apply</a>"
+            if url else ""
+        )
+        html_items.append(
+            f"<li style='margin-bottom:12px;'>"
+            f"<strong>{html.escape(company)}</strong> &mdash; {html.escape(title)} "
+            f"<span style='color:#64748B;'>({html.escape(location)})</span> {link_html}"
+            f"</li>"
+        )
+
+    text_lines.extend(["", f"Unsubscribe: {unsub_url}"])
+    html_body = (
+        f"<div style='font-family:system-ui,sans-serif;max-width:600px;margin:0 auto;color:#0F172A;'>"
+        f"<h2 style='margin-bottom:8px;'>{html.escape(digest.get('digest_title', 'workBee Weekly Drop Alert'))}</h2>"
+        f"<p style='color:#475569;'>Freshly verified opportunities from workBee:</p>"
+        f"<ul style='padding-left:20px;'>{''.join(html_items)}</ul>"
+        f"<hr style='border:none;border-top:1px solid #E2E8F0;margin:24px 0;'>"
+        f"<p style='font-size:12px;color:#64748B;'>"
+        f"You received this because you subscribed to workBee drop alerts. "
+        f"<a href='{html.escape(unsub_url, quote=True)}'>Unsubscribe</a>"
+        f"</p></div>"
+    )
+    return subject, "\n".join(text_lines), html_body
+
+
+def _smtp_config() -> dict | None:
+    host = (os.getenv("WORKBEE_SMTP_HOST") or "").strip()
+    if not host:
+        return None
+    port = int(os.getenv("WORKBEE_SMTP_PORT") or "587")
+    user = (os.getenv("WORKBEE_SMTP_USER") or "").strip()
+    password = (os.getenv("WORKBEE_SMTP_PASS") or "").strip()
+    sender = (os.getenv("WORKBEE_SMTP_FROM") or user or "alerts@workbee.local").strip()
+    use_ssl = (os.getenv("WORKBEE_SMTP_SSL") or "").strip().lower() in {"1", "true", "yes"}
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "sender": sender,
+        "use_ssl": use_ssl,
+    }
+
+
+def _send_smtp_message(cfg: dict, to_email: str, subject: str, text_body: str, html_body: str) -> None:
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg["sender"]
+    msg["To"] = to_email
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
+
+    if cfg["use_ssl"]:
+        with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=15) as server:
+            if cfg["user"] and cfg["password"]:
+                server.login(cfg["user"], cfg["password"])
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
+            server.ehlo()
+            if server.has_extn("starttls"):
+                server.starttls()
+                server.ehlo()
+            if cfg["user"] and cfg["password"]:
+                server.login(cfg["user"], cfg["password"])
+            server.send_message(msg)
+
+
+@router.post("/api/careers/subscribe/send")
+async def send_weekly_digest(request: Request):
+    """Send the weekly drop alert digest to active subscribers via SMTP."""
+    cron_secret = (os.getenv("WORKBEE_DIGEST_SECRET") or "").strip()
+    provided = (request.headers.get("x-workbee-cron-secret") or "").strip()
+    if cron_secret:
+        if not hmac.compare_digest(cron_secret, provided):
+            raise HTTPException(403, "Invalid digest trigger secret.")
+    else:
+        from hives.careers.accounts import same_origin
+        same_origin(request)
+
+    cfg = _smtp_config()
+    if not cfg:
+        return {
+            "ok": False,
+            "configured": False,
+            "sent": 0,
+            "failed": 0,
+            "reason": "SMTP is not configured (set WORKBEE_SMTP_HOST).",
+        }
+
+    digest = await digest_preview()
+    if not digest.get("featured_drops"):
+        return {"ok": True, "configured": True, "sent": 0, "failed": 0, "reason": "No open drops to send."}
+
+    async with connection() as conn:
+        rows = await conn.fetch("SELECT email FROM career_subscriptions WHERE active = true")
+
+    sent = 0
+    failed = 0
+    for row in rows:
+        email = row["email"]
+        unsub = build_unsubscribe_url(email)
+        subject, text_body, html_body = render_digest_email(digest, unsub)
+        try:
+            await run_in_threadpool(_send_smtp_message, cfg, email, subject, text_body, html_body)
+            sent += 1
+        except Exception:
+            failed += 1
+
+    return {"ok": True, "configured": True, "sent": sent, "failed": failed}
