@@ -8,6 +8,7 @@ from core import db
 from hives.careers.feeds import employers
 
 _EPOCH=0
+_SCHEMA_READY=False
 
 def catalog_epoch():return _EPOCH
 
@@ -17,29 +18,37 @@ def invalidate_catalog():
 
 
 
+async def ensure_schema(conn):
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS career_boards (
+            key TEXT PRIMARY KEY, company TEXT NOT NULL,
+            checked_at TIMESTAMPTZ, attempted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS career_jobs (
+            id TEXT PRIMARY KEY, board_key TEXT NOT NULL, data JSONB NOT NULL,
+            first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+            last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+            changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            open BOOLEAN NOT NULL DEFAULT true
+        );
+        ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS verification JSONB;
+        ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS summary JSONB;
+        ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS search_document TEXT;
+        ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS summary_changed_at TIMESTAMPTZ;
+        CREATE INDEX IF NOT EXISTS career_jobs_board_idx ON career_jobs(board_key);
+        CREATE INDEX IF NOT EXISTS career_jobs_current_idx ON career_jobs(last_seen,board_key) WHERE open;
+    """)
+    _SCHEMA_READY = True
+
+
 async def initialize():
     conn = await db.connect()
     try:
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS career_boards (
-                key TEXT PRIMARY KEY, company TEXT NOT NULL,
-                checked_at TIMESTAMPTZ, attempted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                error TEXT
-            );
-            CREATE TABLE IF NOT EXISTS career_jobs (
-                id TEXT PRIMARY KEY, board_key TEXT NOT NULL, data JSONB NOT NULL,
-                first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
-                last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
-                changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                open BOOLEAN NOT NULL DEFAULT true
-            );
-            ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS verification JSONB;
-            ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS summary JSONB;
-            ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS search_document TEXT;
-            ALTER TABLE career_jobs ADD COLUMN IF NOT EXISTS summary_changed_at TIMESTAMPTZ;
-            CREATE INDEX IF NOT EXISTS career_jobs_board_idx ON career_jobs(board_key);
-            CREATE INDEX IF NOT EXISTS career_jobs_current_idx ON career_jobs(last_seen,board_key) WHERE open;
-        """)
+        await ensure_schema(conn)
     finally:
         await conn.close()
 
@@ -106,6 +115,7 @@ def catalog_window(current_only,include_stale):
 async def catalog_revision(current_only=False,include_community=False,include_stale=False,compact=False):
     conn=await db.connect()
     try:
+        await ensure_schema(conn)
         keys=catalog_keys(current_only,include_community)
         async with conn.transaction(isolation='repeatable_read',readonly=True):
             boards=await conn.fetch('SELECT * FROM career_boards WHERE key=ANY($1::text[])',keys)
@@ -117,6 +127,7 @@ async def catalog_revision(current_only=False,include_community=False,include_st
 async def catalog(current_only=False,include_community=False,include_stale=False,compact=False):
     conn=await db.connect()
     try:
+        await ensure_schema(conn)
         keys=catalog_keys(current_only,include_community)
         if compact:
             # Compatibility for an existing database before the one-time index upgrade.

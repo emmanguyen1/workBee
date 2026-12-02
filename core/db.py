@@ -3,8 +3,16 @@ import os
 import asyncpg
 
 
+def database_url() -> str:
+    return (
+        os.getenv("DATABASE_URL")
+        or os.getenv("POSTGRES_URL")
+        or "postgresql://hivework:hivework@localhost:5432/hivework"
+    )
+
+
 async def connect():
-    return await asyncpg.connect(os.getenv("DATABASE_URL", "postgresql://hivework:hivework@localhost:5432/hivework"))
+    return await asyncpg.connect(database_url())
 
 
 async def initialize() -> None:
