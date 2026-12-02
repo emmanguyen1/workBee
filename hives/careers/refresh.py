@@ -1,6 +1,7 @@
 """Finite, explicit source refreshes. No queue worker, Redis, scheduler or idle polling."""
 import asyncio
 import json
+import os
 from datetime import datetime,timezone
 from threading import Event
 from uuid import uuid4
@@ -71,6 +72,54 @@ async def source_status(conn):
 async def checkpoint(conn,state,finished=False):
     state['completed']=sum(s['status'] not in {'pending','running'} for s in state['sources'])
     await conn.execute('UPDATE career_refreshes SET state=$2::jsonb,finished_at=CASE WHEN $3 THEN now() ELSE finished_at END WHERE id=$1',state['id'],json.dumps(state),finished)
+
+async def run_serverless_batch(conn,state,selected,event,batch_size=12):
+    """Run a bounded concurrent batch inside the request for serverless environments like Vercel."""
+    try:
+        await store.initialize()
+        old={row['key']:row for row in await conn.fetch('SELECT * FROM career_boards')}
+        now=datetime.now(timezone.utc)
+        due=[]
+        for employer,item in zip(selected,state['sources']):
+            before=old.get(item['key'])
+            recent=before['attempted_at'] if before and before['error'] else before['checked_at'] if before else None
+            cooldown=60 if before and before['error'] else 300
+            if recent and (now-recent).total_seconds()<cooldown:
+                item.update(status='skipped',message='Source checked recently; no new network request.',checked_at=before['checked_at'].isoformat() if before['checked_at'] else None)
+            else:
+                ts=before['checked_at'].timestamp() if before and before['checked_at'] else 0.0
+                due.append((ts,employer,item))
+        due.sort(key=lambda x:x[0])
+        batch=due[:batch_size]
+        for _,_,item in due[batch_size:]:
+            item.update(status='skipped',message='Queued for next refresh batch.')
+
+        async with httpx.AsyncClient(timeout=6.0,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
+            async def _fetch_one(employer,item):
+                item.update(status='running',started_at=stamp())
+                try:
+                    jobs=await fetch_board(client,employer,cancel_event=event)
+                    changes=await store.save_snapshot(employer,jobs)
+                    item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
+                except (httpx.HTTPError,ValueError,KeyError,TypeError,asyncio.TimeoutError):
+                    message='Source unavailable; last successful snapshot preserved.'
+                    await store.record_error(employer,message)
+                    item.update(status='error',message=message)
+            await asyncio.gather(*(_fetch_one(emp,it) for _,emp,it in batch))
+
+        remaining=max(0,len(due)-len(batch))
+        msg='Refresh batch complete.'+(f' Click Refresh opportunities again to check {remaining} more source(s).' if remaining else ' All due sources checked.')
+        state.update(status='completed',finished_at=stamp(),message=msg)
+    except Exception:
+        for item in state['sources']:
+            if item['status'] in {'pending','running'}:item.update(status='error',message='Refresh interrupted; previous snapshot preserved.')
+        state.update(status='failed',finished_at=stamp(),message='Refresh could not finish. Completed snapshots remain saved.')
+    finally:
+        try:await checkpoint(conn,state,finished=True)
+        finally:
+            try:await conn.execute('SELECT pg_advisory_unlock($1::bigint)',LOCK_KEY)
+            finally:await conn.close()
+
 
 async def run(conn,state,selected,event):
     try:
@@ -147,7 +196,12 @@ async def start(data:RefreshRequest,request:Request,response:Response):
         state={'id':uuid4().hex,'status':'running','started_at':stamp(),'finished_at':None,'completed':0,'total':len(selected),'message':'Checking sources on demand.','sources':[{'key':f"{e['source']}:{e['board']}",'company':e['name'],'status':'pending'} for e in selected]}
         await conn.execute('INSERT INTO career_refreshes(id,state) VALUES ($1,$2::jsonb)',state['id'],json.dumps(state))
         await conn.execute("DELETE FROM career_refreshes WHERE finished_at<now()-interval '7 days'")
-        event=Event();task=asyncio.create_task(run(conn,state,selected,event));_TASKS[state['id']]=(task,event)
+        event=Event()
+        if os.getenv('VERCEL'):
+            await run_serverless_batch(conn,state,selected,event)
+            handed_off=True
+            return {'refresh':state,'joined':False}
+        task=asyncio.create_task(run(conn,state,selected,event));_TASKS[state['id']]=(task,event)
         def finished(task):
             _TASKS.pop(state['id'],None)
             if not task.cancelled():task.exception()
