@@ -314,6 +314,18 @@
           <button id="export-applications" type="button" class="secondary">Export tracker CSV ↓</button>
           <button id="export-deadlines-ics" type="button" class="secondary">Sync deadlines calendar (.ics) ↓</button>
           <button id="reload-applications" type="button" class="secondary">Reload applications</button>
+          <div id="bulk-pipeline-bar" class="hidden" style="display:flex;gap:8px;align-items:center;margin-left:auto;">
+            <span id="bulk-selected-count" class="muted">0 selected</span>
+            <select id="bulk-stage-select" aria-label="Bulk stage action">
+              <option value="preparing">Move to Preparing</option>
+              <option value="applied">Move to Applied</option>
+              <option value="interview">Move to Interview</option>
+              <option value="offer">Move to Offer</option>
+              <option value="rejected">Move to Rejected</option>
+              <option value="">Remove selected</option>
+            </select>
+            <button id="bulk-apply-btn" type="button" class="secondary">Apply to selected</button>
+          </div>
         </div>
         <div id="next-steps" class="next-steps" aria-live="polite"></div>
         <div id="list-controls" class="list-controls hidden">

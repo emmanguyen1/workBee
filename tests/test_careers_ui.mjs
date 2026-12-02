@@ -380,4 +380,6 @@ test('account email verification, reset forms, sandbox history, and source healt
   assert.ok(prepHtml.includes('id="prep-resume-bullets"'), 'prep resume bullets');
   assert.ok(prepHtml.includes('id="prep-download-sheet-btn"'), 'prep download study sheet button');
   assert.ok(accHtml.includes('id="apply-materials-form"'), 'apply materials form');
+  assert.ok(accHtml.includes('id="bulk-pipeline-bar"'), 'bulk pipeline bar');
+  assert.ok(accHtml.includes('id="bulk-apply-btn"'), 'bulk apply button');
 });

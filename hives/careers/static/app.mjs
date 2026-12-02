@@ -721,6 +721,22 @@ async function hydratePracticeHistory(panelId,listId,filterKind){
         const badge=make('span',`${item.score}%`,'prep-badge '+(item.score>=70?'pass':''));
         row.append(badge);
       }
+      if(item.id){
+        const delH=make('button','Delete','secondary text-danger');
+        delH.type='button';
+        delH.style.marginLeft='8px';
+        delH.style.padding='3px 8px';
+        delH.style.fontSize='11px';
+        delH.onclick=async()=>{
+          delH.disabled=true;
+          try{
+            const r=await fetch('/api/account/practice-history/'+encodeURIComponent(item.id),{method:'DELETE'});
+            if(r.ok)row.remove();
+          }catch(_){}
+          finally{delH.disabled=false;}
+        };
+        row.append(delH);
+      }
       list.append(row);
     });
     panel.classList.remove('hidden');
@@ -2151,12 +2167,39 @@ function renderKanbanBoard() {
     column.append(colHeader);
 
     const cardList = make('div', undefined, 'kanban-column-cards');
+const selectedPipelineIds = new Set();
+function syncBulkBar() {
+  const bar = $('bulk-pipeline-bar');
+  const cnt = $('bulk-selected-count');
+  if (!bar) return;
+  if (selectedPipelineIds.size > 0) {
+    bar.classList.remove('hidden');
+    if (cnt) cnt.textContent = selectedPipelineIds.size + ' selected';
+  } else {
+    bar.classList.add('hidden');
+  }
+}
+
     if (!colData.jobs.length) {
       cardList.append(make('div', 'No roles in this stage', 'kanban-empty'));
     } else {
       for (const job of colData.jobs) {
         const kCard = make('article', undefined, 'kanban-card');
-        kCard.append(make('strong', job.title, 'kanban-card-title'));
+        const headRow = make('div');
+        headRow.style.display = 'flex';
+        headRow.style.alignItems = 'flex-start';
+        headRow.style.gap = '8px';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selectedPipelineIds.has(job.id);
+        cb.setAttribute('aria-label', 'Select ' + job.title);
+        cb.onchange = () => {
+          if (cb.checked) selectedPipelineIds.add(job.id);
+          else selectedPipelineIds.delete(job.id);
+          syncBulkBar();
+        };
+        headRow.append(cb, make('strong', job.title, 'kanban-card-title'));
+        kCard.append(headRow);
         kCard.append(make('div', job.company, 'kanban-card-company'));
 
         const meta = make('div', undefined, 'kanban-card-meta');
@@ -2259,7 +2302,7 @@ function renderKanbanBoard() {
   }
 }
 
-function renderVelocityStats() {
+async function renderVelocityStats() {
   const container = $('velocity-stats');
   if (!container || !isAccountPage) return;
   const counts = { total: savedApplications.length, applied: 0, interview: 0, offer: 0, rejected: 0 };
@@ -2267,11 +2310,22 @@ function renderVelocityStats() {
     if (counts[j.status] !== undefined) counts[j.status]++;
   }
   const appliedTotal = counts.applied + counts.interview + counts.offer + counts.rejected;
-  const conversionRate = appliedTotal > 0 ? Math.round(((counts.interview + counts.offer) / appliedTotal) * 100) : null;
+  let conversionRate = appliedTotal > 0 ? Math.round(((counts.interview + counts.offer) / appliedTotal) * 100) : null;
+  let responseRate = null;
+  let dueFollowups = null;
+  try {
+    const res = await fetch('/api/account/pipeline/summary');
+    if (res.ok) {
+      const sum = await res.json();
+      if (typeof sum.interview_rate_pct === 'number' && appliedTotal > 0) conversionRate = sum.interview_rate_pct;
+      if (typeof sum.response_rate_pct === 'number' && appliedTotal > 0) responseRate = sum.response_rate_pct;
+      if (typeof sum.due_followups === 'number') dueFollowups = sum.due_followups;
+    }
+  } catch (_) {}
 
   const stats = [
-    { label: 'Active Pipeline', value: counts.total, sub: 'Roles tracked' },
-    { label: 'In Interview', value: counts.interview, sub: 'Active candidate rounds' },
+    { label: 'Active Pipeline', value: counts.total, sub: dueFollowups ? dueFollowups + ' follow-up(s) due' : 'Roles tracked' },
+    { label: 'In Interview', value: counts.interview, sub: responseRate !== null ? responseRate + '% response rate' : 'Active candidate rounds' },
     { label: 'Offers Received', value: counts.offer, sub: counts.offer ? 'Congratulations!' : 'Ready to land' },
     { label: 'Interview Conversion', value: conversionRate != null ? conversionRate + '%' : '—', sub: appliedTotal ? appliedTotal + ' applied total' : 'Log applications to see rate' },
   ];
@@ -2287,6 +2341,28 @@ function renderVelocityStats() {
     grid.append(card);
   }
   container.replaceChildren(grid);
+}
+
+const bulkApplyBtn = $('bulk-apply-btn');
+if (bulkApplyBtn) {
+  bulkApplyBtn.onclick = async () => {
+    if (!selectedPipelineIds.size) return;
+    const status = $('bulk-stage-select')?.value ?? '';
+    bulkApplyBtn.disabled = true;
+    try {
+      const res = await fetch('/api/account/applications/bulk', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job_ids: [...selectedPipelineIds], status }),
+      });
+      if (res.ok) {
+        selectedPipelineIds.clear();
+        syncBulkBar();
+        await loadSavedApplications();
+      }
+    } catch (_) {}
+    finally { bulkApplyBtn.disabled = false; }
+  };
 }
 
 function renderSavedApplications(){
@@ -2589,6 +2665,22 @@ async function hydrateAccountPracticeSummary(){
       if(item.created_at)left.append(make('small',' · '+relativeTime(item.created_at),'muted'));
       row.append(left);
       if(typeof item.score==='number')row.append(make('span',`${item.score}%`,'prep-badge '+(item.score>=70?'pass':'')));
+      if(item.id){
+        const delH=make('button','Delete','secondary text-danger');
+        delH.type='button';
+        delH.style.marginLeft='8px';
+        delH.style.padding='3px 8px';
+        delH.style.fontSize='11px';
+        delH.onclick=async()=>{
+          delH.disabled=true;
+          try{
+            const r=await fetch('/api/account/practice-history/'+encodeURIComponent(item.id),{method:'DELETE'});
+            if(r.ok)row.remove();
+          }catch(_){}
+          finally{delH.disabled=false;}
+        };
+        row.append(delH);
+      }
       listEl.append(row);
     });
     panel.classList.remove('hidden');
