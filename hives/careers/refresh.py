@@ -73,7 +73,7 @@ async def checkpoint(conn,state,finished=False):
     state['completed']=sum(s['status'] not in {'pending','running'} for s in state['sources'])
     await conn.execute('UPDATE career_refreshes SET state=$2::jsonb,finished_at=CASE WHEN $3 THEN now() ELSE finished_at END WHERE id=$1',state['id'],json.dumps(state),finished)
 
-async def run_serverless_batch(conn,state,selected,event,batch_size=12):
+async def run_serverless_batch(conn,state,selected,event,batch_size=20):
     """Run a bounded concurrent batch inside the request for serverless environments like Vercel."""
     try:
         await store.initialize()
@@ -94,26 +94,35 @@ async def run_serverless_batch(conn,state,selected,event,batch_size=12):
         for _,_,item in due[batch_size:]:
             item.update(status='skipped',message='Queued for next refresh batch.')
 
-        async with httpx.AsyncClient(timeout=6.0,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
+        sem=asyncio.Semaphore(6)
+        async with httpx.AsyncClient(timeout=4.5,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
             async def _fetch_one(employer,item):
-                item.update(status='running',started_at=stamp())
-                try:
-                    jobs=await fetch_board(client,employer,cancel_event=event)
-                    changes=await store.save_snapshot(employer,jobs)
-                    item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
-                except (httpx.HTTPError,ValueError,KeyError,TypeError,asyncio.TimeoutError):
-                    message='Source unavailable; last successful snapshot preserved.'
-                    await store.record_error(employer,message)
-                    item.update(status='error',message=message)
-            await asyncio.gather(*(_fetch_one(emp,it) for _,emp,it in batch))
+                async with sem:
+                    item.update(status='running',started_at=stamp())
+                    try:
+                        jobs=await asyncio.wait_for(fetch_board(client,employer,cancel_event=event),timeout=4.5)
+                        changes=await asyncio.wait_for(store.save_snapshot(employer,jobs),timeout=4.5)
+                        item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
+                    except (httpx.HTTPError,ValueError,KeyError,TypeError,asyncio.TimeoutError,Exception):
+                        message='Source unavailable or timed out; last snapshot preserved.'
+                        try:await store.record_error(employer,message)
+                        except Exception:pass
+                        item.update(status='error',message=message)
+            tasks=[asyncio.create_task(_fetch_one(emp,it)) for _,emp,it in batch]
+            done,pending=await asyncio.wait(tasks,timeout=6.5)
+            for p in pending:p.cancel()
+            if pending:await asyncio.gather(*pending,return_exceptions=True)
+            for _,_,item in batch:
+                if item['status'] in {'pending','running'}:
+                    item.update(status='skipped',message='Deferred to next batch to stay within request budget.')
 
-        remaining=max(0,len(due)-len(batch))
-        msg='Refresh batch complete.'+(f' Click Refresh opportunities again to check {remaining} more source(s).' if remaining else ' All due sources checked.')
-        state.update(status='completed',finished_at=stamp(),message=msg)
+        remaining=sum(1 for s in state['sources'] if s.get('message') in {'Queued for next refresh batch.','Deferred to next batch to stay within request budget.'})
+        msg='Refresh batch complete.'+(f' Auto-continuing {remaining} remaining source(s)…' if remaining else ' All due sources checked.')
+        state.update(status='completed',finished_at=stamp(),remaining=remaining,message=msg)
     except Exception:
         for item in state['sources']:
             if item['status'] in {'pending','running'}:item.update(status='error',message='Refresh interrupted; previous snapshot preserved.')
-        state.update(status='failed',finished_at=stamp(),message='Refresh could not finish. Completed snapshots remain saved.')
+        state.update(status='failed',finished_at=stamp(),remaining=0,message='Refresh could not finish. Completed snapshots remain saved.')
     finally:
         try:await checkpoint(conn,state,finished=True)
         finally:
@@ -125,26 +134,30 @@ async def run(conn,state,selected,event):
     try:
         await store.initialize()
         old={row['key']:row for row in await conn.fetch('SELECT * FROM career_boards')}
-        async with httpx.AsyncClient(timeout=30,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
-            for employer,item in zip(selected,state['sources']):
+        sem=asyncio.Semaphore(8)
+        async with httpx.AsyncClient(timeout=20,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
+            async def _run_one(employer,item):
                 if event.is_set() or await conn.fetchval('SELECT cancel_requested FROM career_refreshes WHERE id=$1',state['id']):raise asyncio.CancelledError()
                 before=old.get(item['key']);now=datetime.now(timezone.utc)
                 recent=before['attempted_at'] if before and before['error'] else before['checked_at'] if before else None
                 cooldown=60 if before and before['error'] else 300
                 if recent and (now-recent).total_seconds()<cooldown:
                     item.update(status='skipped',message='Source checked recently; no new network request.',checked_at=before['checked_at'].isoformat() if before['checked_at'] else None)
-                    await checkpoint(conn,state);continue
-                item.update(status='running',started_at=stamp());await checkpoint(conn,state)
-                try:
-                    jobs=await fetch_board(client,employer,cancel_event=event)
+                    return
+                async with sem:
                     if event.is_set() or await conn.fetchval('SELECT cancel_requested FROM career_refreshes WHERE id=$1',state['id']):raise asyncio.CancelledError()
-                    changes=await store.save_snapshot(employer,jobs)
-                    item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
-                except (httpx.HTTPError,ValueError,KeyError,TypeError):
-                    message='Source unavailable; last successful snapshot preserved.'
-                    await store.record_error(employer,message)
-                    item.update(status='error',message=message)
-                await checkpoint(conn,state)
+                    item.update(status='running',started_at=stamp())
+                    try:
+                        jobs=await fetch_board(client,employer,cancel_event=event)
+                        if event.is_set() or await conn.fetchval('SELECT cancel_requested FROM career_refreshes WHERE id=$1',state['id']):raise asyncio.CancelledError()
+                        changes=await store.save_snapshot(employer,jobs)
+                        item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
+                    except (httpx.HTTPError,ValueError,KeyError,TypeError):
+                        message='Source unavailable; last successful snapshot preserved.'
+                        await store.record_error(employer,message)
+                        item.update(status='error',message=message)
+            await asyncio.gather(*(_run_one(emp,it) for emp,it in zip(selected,state['sources'])))
+            await checkpoint(conn,state)
         state.update(status='completed',finished_at=stamp(),message='Refresh complete. Review any source errors below.')
     except asyncio.CancelledError:
         event.set()
