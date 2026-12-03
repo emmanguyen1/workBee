@@ -73,7 +73,7 @@ async def checkpoint(conn,state,finished=False):
     state['completed']=sum(s['status'] not in {'pending','running'} for s in state['sources'])
     await conn.execute('UPDATE career_refreshes SET state=$2::jsonb,finished_at=CASE WHEN $3 THEN now() ELSE finished_at END WHERE id=$1',state['id'],json.dumps(state),finished)
 
-async def run_serverless_batch(conn,state,selected,event,batch_size=20):
+async def run_serverless_batch(conn,state,selected,event,batch_size=8):
     """Run a bounded concurrent batch inside the request for serverless environments like Vercel."""
     try:
         await store.initialize()
@@ -87,21 +87,28 @@ async def run_serverless_batch(conn,state,selected,event,batch_size=20):
             if recent and (now-recent).total_seconds()<cooldown:
                 item.update(status='skipped',message='Source checked recently; no new network request.',checked_at=before['checked_at'].isoformat() if before['checked_at'] else None)
             else:
-                ts=before['checked_at'].timestamp() if before and before['checked_at'] else 0.0
+                ts=before['attempted_at'].timestamp() if before and before['attempted_at'] else 0.0
                 due.append((ts,employer,item))
         due.sort(key=lambda x:x[0])
         batch=due[:batch_size]
         for _,_,item in due[batch_size:]:
             item.update(status='skipped',message='Queued for next refresh batch.')
 
-        sem=asyncio.Semaphore(6)
-        async with httpx.AsyncClient(timeout=4.5,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
+        if batch:
+            await conn.executemany(
+                """INSERT INTO career_boards(key,company,attempted_at) VALUES ($1,$2,now())
+                   ON CONFLICT(key) DO UPDATE SET attempted_at=now()""",
+                [(f"{emp['source']}:{emp['board']}",emp['name']) for _,emp,_ in batch],
+            )
+
+        sem=asyncio.Semaphore(4)
+        async with httpx.AsyncClient(timeout=3.5,headers={'User-Agent':'workBee-Manual-Refresh/1.0'}) as client:
             async def _fetch_one(employer,item):
                 async with sem:
                     item.update(status='running',started_at=stamp())
                     try:
-                        jobs=await asyncio.wait_for(fetch_board(client,employer,cancel_event=event),timeout=4.5)
-                        changes=await asyncio.wait_for(store.save_snapshot(employer,jobs),timeout=4.5)
+                        jobs=await asyncio.wait_for(fetch_board(client,employer,cancel_event=event),timeout=3.5)
+                        changes=await asyncio.wait_for(store.save_snapshot(employer,jobs),timeout=3.5)
                         item.update(status='refreshed',checked_at=stamp(),jobs=len(jobs),changes=len(changes),message='Complete source snapshot saved.')
                     except (httpx.HTTPError,ValueError,KeyError,TypeError,asyncio.TimeoutError,Exception):
                         message='Source unavailable or timed out; last snapshot preserved.'
@@ -109,7 +116,7 @@ async def run_serverless_batch(conn,state,selected,event,batch_size=20):
                         except Exception:pass
                         item.update(status='error',message=message)
             tasks=[asyncio.create_task(_fetch_one(emp,it)) for _,emp,it in batch]
-            done,pending=await asyncio.wait(tasks,timeout=6.5)
+            done,pending=await asyncio.wait(tasks,timeout=5.0)
             for p in pending:p.cancel()
             if pending:await asyncio.gather(*pending,return_exceptions=True)
             for _,_,item in batch:
