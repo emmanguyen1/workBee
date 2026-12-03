@@ -133,8 +133,7 @@ async def run_serverless_batch(conn,state,selected,event,batch_size=8):
     finally:
         try:await checkpoint(conn,state,finished=True)
         finally:
-            try:await conn.execute('SELECT pg_advisory_unlock($1::bigint)',LOCK_KEY)
-            finally:await conn.close()
+            await conn.close()
 
 
 async def run(conn,state,selected,event):
@@ -206,6 +205,18 @@ async def start(data:RefreshRequest,request:Request,response:Response):
     conn=None;locked=False;handed_off=False
     try:
         conn=await db.connect();await initialize(conn)
+        if os.getenv('VERCEL'):
+            running=await conn.fetchrow("SELECT state FROM career_refreshes WHERE finished_at IS NULL AND (state->>'started_at')::timestamptz > now() - interval '12 seconds' ORDER BY (state->>'started_at')::timestamptz DESC LIMIT 1")
+            if running:
+                return {'refresh':decode(running['state']),'joined':True}
+            await conn.execute("UPDATE career_refreshes SET state=jsonb_set(state,'{status}','\"interrupted\"'::jsonb),finished_at=now() WHERE finished_at IS NULL")
+            state={'id':uuid4().hex,'status':'running','started_at':stamp(),'finished_at':None,'completed':0,'total':len(selected),'message':'Checking sources on demand.','sources':[{'key':f"{e['source']}:{e['board']}",'company':e['name'],'status':'pending'} for e in selected]}
+            await conn.execute('INSERT INTO career_refreshes(id,state) VALUES ($1,$2::jsonb)',state['id'],json.dumps(state))
+            await conn.execute("DELETE FROM career_refreshes WHERE finished_at<now()-interval '7 days'")
+            event=Event()
+            await run_serverless_batch(conn,state,selected,event)
+            handed_off=True
+            return {'refresh':state,'joined':False}
         locked=await conn.fetchval('SELECT pg_try_advisory_lock($1::bigint)',LOCK_KEY)
         if not locked:
             current=await latest(conn)
@@ -217,10 +228,6 @@ async def start(data:RefreshRequest,request:Request,response:Response):
         await conn.execute('INSERT INTO career_refreshes(id,state) VALUES ($1,$2::jsonb)',state['id'],json.dumps(state))
         await conn.execute("DELETE FROM career_refreshes WHERE finished_at<now()-interval '7 days'")
         event=Event()
-        if os.getenv('VERCEL'):
-            await run_serverless_batch(conn,state,selected,event)
-            handed_off=True
-            return {'refresh':state,'joined':False}
         task=asyncio.create_task(run(conn,state,selected,event));_TASKS[state['id']]=(task,event)
         def finished(task):
             _TASKS.pop(state['id'],None)
