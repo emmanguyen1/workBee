@@ -1517,7 +1517,24 @@ async function oneClickApply(job,btn){
     const data=await res.json();
     if(!res.ok)throw new Error(data.detail||'1-click apply failed.');
     saved[job.id]='applied';
-    if(btn){btn.disabled=true;btn.textContent='Applied (1-Click)';}
+    if(btn){
+      btn.disabled=true;
+      btn.textContent='Applied (1-Click)';
+      const card=btn.closest('article');
+      if(card&&!card.querySelector('.one-click-confirm')){
+        const note=make('p',data.message||'Saved to your Application Pipeline.','notice one-click-confirm');
+        note.style.marginTop='8px';
+        if(data.apply_url){
+          const ext=make('a',' Open employer application ->','');
+          ext.href=data.apply_url;
+          ext.target='_blank';
+          ext.rel='noopener noreferrer';
+          ext.style.fontWeight='600';
+          note.append(ext);
+        }
+        card.append(note);
+      }
+    }
     if(isAccountPage&&typeof loadSavedApplications==='function')loadSavedApplications();
   }catch(err){
     if(btn){btn.disabled=false;btn.textContent='1-Click Apply';btn.prepend(icon('bolt',11));}

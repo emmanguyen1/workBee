@@ -1,0 +1,26 @@
+name: Refresh Career Catalog
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    if: vars.WORKBEE_URL != ''
+    steps:
+      - name: Trigger cron refresh batches
+        env:
+          WORKBEE_URL: ${{ vars.WORKBEE_URL }}
+          WORKBEE_DIGEST_SECRET: ${{ secrets.WORKBEE_DIGEST_SECRET }}
+        run: |
+          for i in 1 2 3 4; do
+            resp=$(curl --fail --silent --show-error -X POST \
+              -H "X-Workbee-Cron-Secret: ${WORKBEE_DIGEST_SECRET}" \
+              "${WORKBEE_URL%/}/api/careers/refresh/cron")
+            echo "Batch $i: $resp"
+            if echo "$resp" | grep -q '"remaining": 0'; then
+              break
+            fi
+          done

@@ -1,5 +1,6 @@
 """Finite, explicit source refreshes. No queue worker, Redis, scheduler or idle polling."""
 import asyncio
+import hmac
 import json
 import os
 from datetime import datetime,timezone
@@ -259,3 +260,49 @@ async def cancel(refresh_id:str,request:Request,response:Response):
     except Exception as exc:raise HTTPException(503,'Could not cancel the refresh. Retry shortly.',headers=PRIVATE) from exc
     finally:
         if conn:await conn.close()
+
+
+@router.post('/cron')
+async def cron_refresh(request: Request, response: Response):
+    """Secret-protected batch refresh endpoint for scheduled cron jobs."""
+    response.headers.update(PRIVATE)
+    secret = (os.getenv('WORKBEE_REFRESH_SECRET') or os.getenv('WORKBEE_DIGEST_SECRET') or '').strip()
+    if not secret:
+        raise HTTPException(503, 'Cron refresh secret is not configured.', headers=PRIVATE)
+    provided = (request.headers.get('x-workbee-cron-secret') or '').strip()
+    if not hmac.compare_digest(secret, provided):
+        raise HTTPException(403, 'Invalid cron secret.', headers=PRIVATE)
+
+    selected = [dict(e) for e in employers()]
+    if not selected:
+        return {'ok': True, 'refreshed': 0, 'remaining': 0}
+
+    conn = None
+    handed_off = False
+    try:
+        conn = await db.connect()
+        await initialize(conn)
+        await conn.execute("UPDATE career_refreshes SET state=jsonb_set(state,'{status}','\"interrupted\"'::jsonb),finished_at=now() WHERE finished_at IS NULL")
+        state = {
+            'id': uuid4().hex,
+            'status': 'running',
+            'started_at': stamp(),
+            'finished_at': None,
+            'completed': 0,
+            'total': len(selected),
+            'message': 'Scheduled cron refresh.',
+            'sources': [{'key': f"{e['source']}:{e['board']}", 'company': e['name'], 'status': 'pending'} for e in selected],
+        }
+        await conn.execute('INSERT INTO career_refreshes(id,state) VALUES ($1,$2::jsonb)', state['id'], json.dumps(state))
+        event = Event()
+        await run_serverless_batch(conn, state, selected, event, batch_size=15)
+        handed_off = True
+        refreshed = sum(1 for s in state['sources'] if s.get('status') == 'refreshed')
+        return {'ok': True, 'status': state['status'], 'refreshed': refreshed, 'remaining': state.get('remaining', 0)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, 'Cron refresh failed.', headers=PRIVATE) from exc
+    finally:
+        if conn and not handed_off:
+            await conn.close()
