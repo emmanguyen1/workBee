@@ -2730,7 +2730,7 @@ async function setupApplyMaterials(){
 setupAccountEmailAndReset();
 hydrateAccountPracticeSummary();
 setupApplyMaterials();
-async function start(){const generation=authGeneration;try{const data=await accountFetch('session');if(generation===authGeneration)accountView(data)}catch(error){if(generation===authGeneration&&$('account-message'))$('account-message').textContent='Account storage is unavailable. You can continue in guest mode.'}if(generation===authGeneration&&(!isAccountPage||accountUser))await load()}start();
+async function start(){const generation=authGeneration;const initialLoad=(!isAccountPage&&!isCustomToolPage)?load():null;try{const data=await accountFetch('session');if(generation===authGeneration){accountView(data);if(isAccountPage&&accountUser)await load();else if(!isAccountPage&&!isCustomToolPage&&data?.user)await load()}}catch(error){if(generation===authGeneration&&$('account-message'))$('account-message').textContent='Account storage is unavailable. You can continue in guest mode.'}if(initialLoad)await initialLoad}start();
 
 document.addEventListener('workbee:bee-search',event=>{if(isAccountPage||isCustomToolPage)return;const p=event.detail||{};fillPreferences({career_fields:p.career_fields||[],opportunity_types:p.opportunity_types||[],workplaces:p.workplaces||[],query:String(p.query||'').slice(0,200),sort:'newest'});hasAccountEdits=true;refreshFilters();$('results').scrollIntoView({behavior:'smooth'})});
 

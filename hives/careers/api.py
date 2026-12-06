@@ -127,7 +127,11 @@ def search_catalog(data, request):
     if not request.current_only and (request.include_programs or request.opportunity_type=='program'):
         source_jobs.extend(prepare_catalog({'jobs':program_jobs()})['jobs'])
     for raw in source_jobs:
-        job={**raw,'deadline_info':deadline_info(raw,now)}
+        dl = raw.get('deadline_info')
+        if isinstance(dl, dict) and dl.get('date') is None and 'expired' in dl:
+            job = raw
+        else:
+            job = {**raw, 'deadline_info': deadline_info(raw, now)}
         if request.current_only and job['deadline_info']['expired']:continue
         if request.current_only and job.get('verification',{}):
             v=job['verification']
@@ -143,10 +147,10 @@ def search_catalog(data, request):
                 except (KeyError,ValueError,TypeError):community=False
             cached=False
             if request.include_stale and status['state'] in {'stale','unavailable','community'}:
-                allowed=job.get('source') in {'greenhouse','lever','ashby'} or request.include_community and job.get('source')=='simplify'
+                allowed=job.get('source') in {'greenhouse','lever','ashby','workday'} or request.include_community and job.get('source')=='simplify'
                 try:cached=allowed and 0 <= (now-datetime.fromisoformat(job['last_seen'].replace('Z','+00:00'))).total_seconds() <= 7*86400
                 except (KeyError,ValueError,TypeError):cached=False
-            if not cached and not community and (job.get('source') not in {'greenhouse','lever','ashby'} or status['state']!='listed'):continue
+            if not cached and not community and (job.get('source') not in {'greenhouse','lever','ashby','workday'} or status['state']!='listed'):continue
             job['needs_recheck']=cached or job.get('source')=='simplify'
         if request.technical_only:
             technical,reason=(job['is_technical'],job.get('technical_evidence','')) if 'is_technical' in job else technical_role(job)
