@@ -24,3 +24,11 @@ jobs:
               break
             fi
           done
+      - name: Warm public catalog search cache
+        env:
+          WORKBEE_URL: ${{ vars.WORKBEE_URL }}
+        run: |
+          curl --fail --silent --show-error -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"compact":true}' \
+            "${WORKBEE_URL%/}/api/careers/search" > /dev/null
