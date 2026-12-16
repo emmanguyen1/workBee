@@ -194,6 +194,38 @@ class TestInterview(unittest.TestCase):
         self.assertIn('data-competency="tradeoffs"', resp.text)
         self.assertIn('data-competency="impact"', resp.text)
 
+    def test_interview_session_loads_from_postgres_when_memory_cache_empty(self):
+        import json
+        from unittest.mock import AsyncMock, patch
+        from hives.careers import bee
+
+        bee._INTERVIEW_SESSIONS.clear()
+        stored_state = {
+            'job': {'id': 'j1', 'title': 'SWE Intern', 'company': 'Stripe', 'career_field': 'software'},
+            'questions': [
+                {'type': 'behavioral', 'text': 'Q1', 'context': 'C1'},
+                {'type': 'technical', 'text': 'Q2', 'context': 'C2'},
+                {'type': 'motivational', 'text': 'Q3', 'context': 'C3'},
+            ],
+            'scores': [],
+        }
+        mock_conn = AsyncMock()
+        mock_conn.fetchrow = AsyncMock(return_value={'state': json.dumps(stored_state)})
+        mock_conn.execute = AsyncMock()
+        mock_conn.close = AsyncMock()
+
+        with patch('core.db.connect', AsyncMock(return_value=mock_conn)), patch('hives.careers.bee.enabled', return_value=False):
+            resp = self.client.post(
+                '/api/bee/interview/answer',
+                json={'session_id': 'serverless-sid-1', 'question_index': 0, 'answer_text': 'I led a database migration that reduced latency by 35% across three services.'},
+                headers={'origin': 'http://testserver'},
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertIn('feedback', body)
+            self.assertFalse(body['completed'])
+            self.assertEqual(body['next_question']['text'], 'Q2')
+
 
 if __name__ == '__main__':
     unittest.main()

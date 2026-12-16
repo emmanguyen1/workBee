@@ -435,6 +435,74 @@ def _evict_old_sessions() -> None:
         del _INTERVIEW_SESSIONS[sid]
 
 
+async def _save_interview_session(session_id: str, payload: dict) -> None:
+    _INTERVIEW_SESSIONS[session_id] = payload
+    try:
+        from core import db
+        conn = await db.connect()
+        try:
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS career_interview_sessions (
+                    id TEXT PRIMARY KEY,
+                    state JSONB NOT NULL,
+                    expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '2 hours'
+                );
+                DELETE FROM career_interview_sessions WHERE expires_at < now();
+            """)
+            storable = {k: v for k, v in payload.items() if k != 'created_at'}
+            await conn.execute(
+                """
+                INSERT INTO career_interview_sessions (id, state, expires_at)
+                VALUES ($1, $2::jsonb, now() + interval '2 hours')
+                ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, expires_at = EXCLUDED.expires_at
+                """,
+                session_id,
+                json.dumps(storable),
+            )
+        finally:
+            await conn.close()
+    except Exception:
+        pass
+
+
+async def _load_interview_session(session_id: str) -> dict | None:
+    cached = _INTERVIEW_SESSIONS.get(session_id)
+    if cached:
+        return cached
+    try:
+        from core import db
+        conn = await db.connect()
+        try:
+            row = await conn.fetchrow(
+                "SELECT state FROM career_interview_sessions WHERE id = $1 AND expires_at > now()",
+                session_id,
+            )
+            if row:
+                raw = row['state']
+                data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+                data['created_at'] = monotonic()
+                _INTERVIEW_SESSIONS[session_id] = data
+                return data
+        finally:
+            await conn.close()
+    except Exception:
+        pass
+    return None
+
+
+async def _delete_interview_session(session_id: str) -> None:
+    _INTERVIEW_SESSIONS.pop(session_id, None)
+    try:
+        from core import db
+        conn = await db.connect()
+        try:
+            await conn.execute("DELETE FROM career_interview_sessions WHERE id = $1", session_id)
+        finally:
+            await conn.close()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
@@ -929,7 +997,7 @@ async def interview_start(data: InterviewStartRequest, request: Request, respons
                 )[len(questions):3]
             )
 
-    _INTERVIEW_SESSIONS[session_id] = {
+    await _save_interview_session(session_id, {
         'job': {
             'id': data.job_id,
             'title': data.job_title,
@@ -940,7 +1008,7 @@ async def interview_start(data: InterviewStartRequest, request: Request, respons
         'questions': questions,
         'scores': [],
         'created_at': monotonic(),
-    }
+    })
 
     first = questions[0]
     return {
@@ -957,7 +1025,7 @@ async def interview_answer(data: InterviewAnswerRequest, request: Request, respo
     response.headers['Cache-Control'] = 'no-store'
     _evict_old_sessions()
 
-    session = _INTERVIEW_SESSIONS.get(data.session_id)
+    session = await _load_interview_session(data.session_id)
     if not session:
         raise HTTPException(404, 'Interview session not found or has expired. Please start a new session.')
 
@@ -985,6 +1053,8 @@ async def interview_answer(data: InterviewAnswerRequest, request: Request, respo
 
     if isinstance(feedback.get('score'), (int, float)):
         session.setdefault('scores', []).append(int(feedback['score']))
+    if not completed:
+        await _save_interview_session(data.session_id, session)
 
     if completed:
         scores = session.get('scores') or []
@@ -996,8 +1066,8 @@ async def interview_answer(data: InterviewAnswerRequest, request: Request, respo
                 request,
                 PracticeHistoryEntry(
                     kind='interview',
-                    job_id=str(job_meta.get('job_id') or ''),
-                    title=str(job_meta.get('job_title') or 'Role')[:200],
+                    job_id=str(job_meta.get('job_id') or job_meta.get('id') or ''),
+                    title=str(job_meta.get('job_title') or job_meta.get('title') or 'Role')[:200],
                     company=str(job_meta.get('company') or 'Employer')[:120],
                     industry=str(job_meta.get('career_field') or '')[:80],
                     score=avg_score,
@@ -1006,7 +1076,7 @@ async def interview_answer(data: InterviewAnswerRequest, request: Request, respo
             )
         except Exception:
             pass
-        _INTERVIEW_SESSIONS.pop(data.session_id, None)
+        await _delete_interview_session(data.session_id)
 
     return {
         'feedback': feedback,

@@ -8,6 +8,20 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: hivework
+          POSTGRES_PASSWORD: hivework
+          POSTGRES_DB: hivework
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,7 +37,10 @@ jobs:
           for f in hives/careers/static/*.mjs; do
             node --check "$f"
           done
-      - name: Run Python unit tests
+      - name: Run Python unit and DB integration tests
+        env:
+          CAREERS_DB_TEST: "1"
+          DATABASE_URL: postgresql://hivework:hivework@localhost:5432/hivework
         run: python -m unittest discover -s tests -q
       - name: Run UI tests
         run: node --test tests/test_careers_ui.mjs
